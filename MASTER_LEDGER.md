@@ -15,6 +15,11 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.13 — Mobile navigation and reading
+- Responsive touch targets, iOS input zoom avoidance, resource HUD, reduced motion, visible keyboard focus, modal title accessibility. Added searchable character directory with party/scene/living filters.
+- Story feed renders at most 24 committed chapters at once, with older/newer/latest navigation and archive jump into the correct historical window. Full history remains in state and exports; no truncation of persisted chapters.
+- 10 pure navigation/filter tests passed and script compiles. Actual browser layout, scrolling and iPhone interaction not verified. No deployment; retain existing live site and campaigns.
+
 ## Checkpoint 2.0.0-dev.12 — Universe progression and canon continuity
 - Seven setting-specific progression track sets plus custom fallback. Practice XP capped per in-game day; advancement requires explicit demonstrated milestone. No automatic lore power, bloodline or rank unlocks. These are game-design tracks, not comprehensive researched canon rulebooks.
 - Added explicit origin, starting strength, optional exact level, continuity and era in character creation, persisted and injected in narrator context. Numeric age estimate increments each 365 campaign days (not exact birthdays).

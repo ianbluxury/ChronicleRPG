@@ -1540,6 +1540,45 @@
     .hidden-input {
       display: none;
     }
+
+    /* Personal edition mobile reading and navigation */
+    .chapter-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 18px;padding:8px 10px;border:1px solid var(--border);border-radius:14px;background:var(--bg-surface)}
+    .chapter-nav button{min-height:44px;min-width:44px;font-size:12px}
+    .chapter-nav-label{font-size:12px;color:var(--text-secondary);text-align:center;flex:1}
+    .campaign-vitals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:7px 12px;background:var(--bg-base);border-bottom:1px solid var(--border);flex-shrink:0}
+    .campaign-vitals[hidden]{display:none}
+    .vital-cell{min-width:0;font-size:11px;color:var(--text-secondary)}
+    .vital-label{display:flex;justify-content:space-between;gap:3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .vital-track{height:4px;background:var(--bg-elevated);border-radius:99px;overflow:hidden;margin-top:4px}
+    .vital-fill{height:100%;border-radius:99px;background:var(--gold)}
+    .vital-cell:first-child .vital-fill{background:var(--green)}
+    .vital-cell:last-child .vital-fill{background:var(--blue)}
+    .directory-row{display:flex;width:100%;align-items:center;text-align:left;gap:12px;padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--bg-surface);color:var(--text-primary);min-height:58px;margin:6px 0;font:inherit}
+    .directory-row .directory-name{font-weight:700;overflow-wrap:anywhere}
+    .directory-row .directory-detail{font-size:12px;color:var(--text-secondary);margin-top:4px}
+    .directory-count{font-size:12px;color:var(--text-secondary);padding:6px 0}
+    .turn-block{scroll-margin-top:14px}
+    .chapter-prose{overflow-wrap:anywhere}
+    .chapter-divider{letter-spacing:.025em}
+    .menu-btn,.action-pill-btn,.tab-pill,.mode-pill,.continue-pill,.dice-pill,.send-btn,.icon-circle-btn{touch-action:manipulation}
+    .menu-btn:focus-visible,.action-pill-btn:focus-visible,.tab-pill:focus-visible,.mode-pill:focus-visible,.continue-pill:focus-visible,.dice-pill:focus-visible,.send-btn:focus-visible,.icon-circle-btn:focus-visible,.directory-row:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+    @media(max-width:600px){
+      .top-bar{gap:7px}
+      .icon-circle-btn{min-width:44px;min-height:44px}
+      .tabs-row{gap:5px}
+      .tab-pill{min-height:44px;flex:1;justify-content:center;font-size:12px;padding:7px 5px}
+      .mode-pill,.continue-pill,.dice-pill{min-height:44px}
+      .send-btn{min-width:48px;min-height:48px}
+      .move-textarea,.text-input,.text-area,.select-input{font-size:16px!important}
+      .modal-body .action-pill-btn,.turn-actions .action-pill-btn{min-height:44px}
+      .modal-sheet{max-height:92dvh}
+      .modal-body{overscroll-behavior:contain}
+      .chapter-nav{padding:6px;gap:5px}
+      .chapter-nav-label{font-size:11px}
+    }
+    @media(max-width:360px){.tab-pill svg{display:none}.modes-row{gap:4px}.mode-pill{padding-left:8px;padding-right:8px}.vital-label{font-size:10px}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
   </style>
 </head>
 <body>
@@ -1609,6 +1648,7 @@
     <!-- Party & Scene Strip -->
     <section class="party-strip" id="partyStrip" aria-label="Characters"></section>
 
+    <section class="campaign-vitals" id="campaignVitals" aria-label="Protagonist resources" hidden></section>
     <!-- Story Feed -->
     <main class="story-feed" id="storyFeed"></main>
 
@@ -1676,7 +1716,7 @@
 
   <!-- Modal Container -->
   <div class="modal-backdrop" id="modalBackdrop">
-    <div class="modal-sheet" role="dialog" aria-modal="true">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <div class="modal-header">
         <h3 class="modal-title" id="modalTitle">Modal</h3>
         <button class="icon-circle-btn" id="modalCloseBtn" aria-label="Close">
@@ -4513,6 +4553,7 @@ alter table portraits disable row level security;`;
       campaign: null,
       npcs: [],
       turns: [],
+      historyEnd: null,
       portraits: {},
       mode: 'do',
       activeTray: null,
@@ -4628,6 +4669,7 @@ alter table portraits disable row level security;`;
       applyThemeAndReadingPrefs();
       renderTopBar();
       renderPartyStrip();
+      renderCampaignVitals();
       renderStoryFeed();
       renderTray();
       updateInputState();
@@ -4788,6 +4830,55 @@ alter table portraits disable row level security;`;
       return html;
     }
 
+
+    const HISTORY_PAGE_SIZE=24;
+    function historyWindow(length,end=null){
+      const count=Math.max(0,Math.floor(Number(length)||0));
+      const hi=end===null?count:Math.max(Math.min(HISTORY_PAGE_SIZE,count),Math.min(count,Math.floor(Number(end)||0)));
+      return {start:Math.max(0,hi-HISTORY_PAGE_SIZE),end:hi,hasOlder:hi>HISTORY_PAGE_SIZE,hasNewer:hi<count};
+    }
+    function historyEndForTurn(turns,id){
+      const index=turns.findIndex(t=>t.id===id);
+      if(index<0)return null;
+      const end=Math.min(turns.length,index+Math.ceil(HISTORY_PAGE_SIZE/2));
+      return end===turns.length?null:end;
+    }
+    function directoryMatches(npcs,query,filter,present){
+      const q=String(query||'').trim().toLowerCase(),scene=new Set(present||[]);
+      return npcs.filter(n=>{
+        if(filter==='party'&&!n.inParty)return false;
+        if(filter==='scene'&&!scene.has(n.id))return false;
+        if(filter==='living'&&n.status==='dead')return false;
+        return !q||[n.name,n.role,n.relation,...(n.aliases||[])].some(v=>String(v||'').toLowerCase().includes(q));
+      }).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    }
+    function renderCampaignVitals(){
+      const el=$('campaignVitals');if(!el)return;
+      const pc=App.campaign?.state?.pc;
+      el.hidden=!pc;if(!pc){el.innerHTML='';return;}
+      el.innerHTML=[['HP',pc.hp,pc.maxHp],['STA',pc.stamina,pc.maxStamina],['ENERGY',pc.energy,pc.maxEnergy]].map(([label,v,max])=>{
+        const percent=max>0?RPGEngine.clamp(v/max*100,0,100):0;
+        return `<div class="vital-cell"><div class="vital-label"><span>${label}</span><span>${escapeHtml(formatNumber(v||0))}/${escapeHtml(formatNumber(max||0))}</span></div><div class="vital-track" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}"><div class="vital-fill" style="width:${percent}%"></div></div></div>`;
+      }).join('');
+    }
+    function openCharacterDirectory(){
+      openModal('Character directory',`
+        <label class="field-label" for="directorySearch">Find characters</label>
+        <input id="directorySearch" class="text-input" type="search" placeholder="Name, role, alias, relationship" autocomplete="off">
+        <label class="field-label" for="directoryFilter">Show</label>
+        <select id="directoryFilter" class="select-input"><option value="all">All characters</option><option value="party">Party</option><option value="scene">Present in scene</option><option value="living">Living characters</option></select>
+        <div id="directoryResults" aria-live="polite"></div>
+      `);
+      $('directorySearch').addEventListener('input',renderCharacterDirectory);
+      $('directoryFilter').addEventListener('change',renderCharacterDirectory);
+      renderCharacterDirectory();
+    }
+    function renderCharacterDirectory(){
+      const el=$('directoryResults');if(!el)return;
+      const hits=directoryMatches(App.npcs,$('directorySearch').value,$('directoryFilter').value,App.campaign?.state?.present);
+      el.innerHTML=`<div class="directory-count">${hits.length} matching characters · showing up to 100</div>`+hits.slice(0,100).map(n=>`<button class="directory-row" data-open-npc-modal="${escapeHtml(n.id)}"><span><span class="directory-name">${escapeHtml(n.name)}</span><div class="directory-detail">${escapeHtml(n.role||'NPC')} · ${escapeHtml(n.relation||'Neutral')} · ${escapeHtml(n.status||'alive')}</div></span></button>`).join('');
+    }
+
     function renderStoryFeed(scrollToBottom = false) {
       const feed = $('storyFeed');
       if (!App.campaign) {
@@ -4804,9 +4895,12 @@ alter table portraits disable row level security;`;
         return;
       }
 
-      let html = '';
-      App.turns.forEach((turn, idx) => {
-        const isLast = idx === App.turns.length - 1;
+      if(scrollToBottom||App.isStreaming||App.isSaving||App.pendingUnsavedTurn)App.historyEnd=null;
+      const win=historyWindow(App.turns.length,App.historyEnd);
+      const nav=App.turns.length>HISTORY_PAGE_SIZE?`<nav class="chapter-nav" aria-label="Chapter navigation"><button class="action-pill-btn" data-history-nav="older" ${!win.hasOlder?'disabled':''}>‹ Older</button><span class="chapter-nav-label">${win.start+1}–${win.end} of ${App.turns.length}</span><button class="action-pill-btn" data-history-nav="newer" ${!win.hasNewer?'disabled':''}>Newer ›</button>${win.hasNewer?'<button class="action-pill-btn" data-history-nav="latest">Latest</button>':''}</nav>`:'';
+      let html = nav;
+      App.turns.slice(win.start,win.end).forEach((turn, idx) => {
+        const isLast = win.start+idx === App.turns.length - 1;
         const locLabel = (turn.statePatch && turn.statePatch.time && turn.statePatch.time.location) ? turn.statePatch.time.location : '';
         html += `<article class="turn-block" data-turn-id="${escapeHtml(turn.id)}">`;
         html += `<div class="chapter-divider"><span>Chapter ${turn.turnNumber}${locLabel ? ' · ' + escapeHtml(locLabel.slice(0, 32)) : ''}</span>${turn.modelUsed ? `<span class="model-badge">${escapeHtml(turn.modelUsed)}</span>` : ''}</div>`;
@@ -4881,7 +4975,7 @@ alter table portraits disable row level security;`;
         }
       }
 
-      feed.innerHTML = html;
+      feed.innerHTML = html+(win.hasNewer?nav:'');
       if (scrollToBottom) feed.scrollTop = feed.scrollHeight;
     }
 
@@ -5084,6 +5178,7 @@ alter table portraits disable row level security;`;
       $('modalTitle').textContent = title;
       $('modalBody').innerHTML = bodyHtml;
       $('modalBackdrop').classList.add('open');
+      $('modalBody').scrollTop=0;
     }
 
     function closeModal() {
@@ -5336,6 +5431,7 @@ alter table portraits disable row level security;`;
             <span style="color:var(--text-secondary)">&rsaquo;</span>
           </button>
             <button class="menu-btn" data-menu-action="tactical">Tactical exchange</button>
+          <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
             <span>Search Story &amp; NPC Memories</span><span style="color:var(--gold)">&rsaquo;</span>
           </button>
@@ -5725,6 +5821,8 @@ alter table portraits disable row level security;`;
       App.campaign = camp;
       App.npcs = npcs;
       App.turns = turns;
+      App.historyEnd=null;
+      App.oocMessages=[];
       App.portraits = portraits;
       App.pendingUnsavedTurn = null;
       safeStorageSet(ACTIVE_CAMPAIGN_KEY, campaignId);
@@ -6715,10 +6813,21 @@ alter table portraits disable row level security;`;
         return;
       }
 
+      const historyNav=e.target.closest('[data-history-nav]');
+      if(historyNav){
+        if(App.isStreaming||App.isSaving||App.pendingUnsavedTurn)return;
+        const win=historyWindow(App.turns.length,App.historyEnd),dir=historyNav.dataset.historyNav;
+        App.historyEnd=dir==='older'?Math.max(HISTORY_PAGE_SIZE,win.end-HISTORY_PAGE_SIZE):dir==='newer'?Math.min(App.turns.length,win.end+HISTORY_PAGE_SIZE):null;
+        if(App.historyEnd===App.turns.length)App.historyEnd=null;
+        renderStoryFeed(dir==='latest');if(dir!=='latest')$('storyFeed').scrollTop=0;return;
+      }
       const archiveTurn=e.target.closest('[data-archive-turn]');
       if(archiveTurn){
+        if(App.isStreaming||App.isSaving||App.pendingUnsavedTurn){showToast('Finish the current turn first.','info');return;}
+        App.historyEnd=historyEndForTurn(App.turns,archiveTurn.dataset.archiveTurn);
+        closeModal();renderStoryFeed();
         const target=Array.from(document.querySelectorAll('[data-turn-id]')).find(el=>el.dataset.turnId===archiveTurn.dataset.archiveTurn);
-        closeModal();if(target)target.scrollIntoView({block:'start'});return;
+        if(target)target.scrollIntoView({block:'start'});return;
       }
       const formBtn=e.target.closest('[data-form-action]');
       if(formBtn&&App.campaign&&!App.isStreaming&&!App.isSaving&&!App.pendingUnsavedTurn){
@@ -6741,6 +6850,7 @@ alter table portraits disable row level security;`;
         else if (a === 'settings') openSettingsModal();
         else if (a === 'export-md') { closeModal(); exportStoryMarkdown(); }
         else if (a === 'archive-search') openArchiveSearch();
+        else if (a === 'character-directory') openCharacterDirectory();
         else if (a === 'tactical') openTacticalModal();
         else if (a === 'backup-json') { closeModal(); exportCampaignBackup(); }
         return;
