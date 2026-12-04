@@ -15,6 +15,11 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.14 — Synthetic campaign stress
+- Ran actual browser engine transitions, Drive commit planner, row serialization/readback, historical recall, prompt assembly and undo planning through five 100-turn campaigns and one 1,000-turn campaign (1,500 total chapters including openings). All six cases passed with synthetic patches; no external model or Google API called.
+- Measured storage: [{"world":"One Piece","turns":100,"maxRecordChars":10840,"totalTurnRecordChars":577750,"promptChars":19702},{"world":"Naruto","turns":100,"maxRecordChars":10865,"totalTurnRecordChars":578675,"promptChars":19753},{"world":"Fairy Tail","turns":100,"maxRecordChars":10866,"totalTurnRecordChars":579031,"promptChars":19705},{"world":"Hunter x Hunter","turns":100,"maxRecordChars":10860,"totalTurnRecordChars":580902,"promptChars":19637},{"world":"Bleach","turns":100,"maxRecordChars":10857,"totalTurnRecordChars":578108,"promptChars":19684},{"world":"One Piece","turns":1000,"maxRecordChars":87050,"totalTurnRecordChars":40406874,"promptChars":19930}]. Full snapshots increase total storage quadratically; this is not proof of 1,000 realistic full-prose turns fitting within Google Sheets, Apps Script quotas or mobile browser memory. Production-scale archival/backup migration and live testing remain required.
+- No deployment or live campaign changes. Source remains on development branch.
+
 ## Checkpoint 2.0.0-dev.13 — Mobile navigation and reading
 - Responsive touch targets, iOS input zoom avoidance, resource HUD, reduced motion, visible keyboard focus, modal title accessibility. Added searchable character directory with party/scene/living filters.
 - Story feed renders at most 24 committed chapters at once, with older/newer/latest navigation and archive jump into the correct historical window. Full history remains in state and exports; no truncation of persisted chapters.
