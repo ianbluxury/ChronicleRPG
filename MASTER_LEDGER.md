@@ -9,6 +9,12 @@
 - Chronicle RPG is a standalone GitHub Pages website with Google Drive/Apps Script storage. No Vercel or ChatGPT connector needed.
 - Aincrad Story Player / Kami Kyo is separate; never merge its campaigns, infrastructure or development with Chronicle.
 
+## Distribution requirement — personal edition only
+- Full gameplay roadmap remains in scope. Final milestone is a stable personal-use build, not a public product or public release. No multiplayer, public signups, monetization, or public distribution.
+- Existing GitHub Pages hosting is not an access-control boundary. Do not publish new builds to the live site until the owner approves an access/privacy approach; never place secrets or private saves in public source. Do not change repository visibility or disable existing hosting without an agreed continuity plan.
+- Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
+- Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
+
 ## Checkpoint 2.0.0-dev.2 — Drive staging
 - Added isolated Apps Script candidate for one batchUpdate per normal/opening commit, with required POST secret, script lock, retry fingerprint, stale campaign/NPC snapshot and cell guards. Website negotiates protocol; legacy remote saves still sequential.
 - Removed Drive secrets from GET URLs, used commit adapter for openings, disabled destructive background NPC-memory condensation pending archival.
@@ -31,4 +37,4 @@
 6. Mobile UI redesign, accessibility, installable application and universal universe packs.
 
 ## Release gate
-Never merge or publish without verified source, tests, disposable save integrity checks and user approval of migration/deployment. Record commit IDs and evidence after each checkpoint.
+No public release. Never merge or deploy a personal-use build without verified source, tests, disposable save integrity checks, an agreed access/privacy approach and owner approval of migration/deployment. Record commit IDs and evidence after each checkpoint.
