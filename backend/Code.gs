@@ -28,7 +28,8 @@ function validatePatch(patch, currentDay = 1, opening = false) {
         arr('abilities',v=>obj(v)&&str(v.name));
         arr('titles',str);
         arr('factions',v=>obj(v)&&str(v.name));
-        arr('quests',v=>obj(v)&&str(v.title));
+        arr('quests',v=>obj(v)&&str(v.title)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.type==null||['quest','clock'].includes(v.type))&&(v.status==null||['active','completed','failed'].includes(v.status)));
+        arr('witnesses',safeId);
         return patch;
       }
 const TABLES=['App_Campaigns','App_Characters','App_Turns','App_Portraits'];

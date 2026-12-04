@@ -1755,6 +1755,18 @@
             '- Guild-Hall Tone & Pacing: Balance rowdy, character-driven Fairy Tail guild banter with real stakes against Dark Guilds. Never force a fight during calm shopping, training, or guild-hall scenes.'
           ].join('\n')
         },
+        'bleach': {
+          label:'Bleach',world:'Bleach',currencyLabel:'Money',bountyLabel:'Division / Standing',powerLabel:'Reiryoku & Zanpakutō',
+          defaultRules:'Respect spiritual pressure differences, Shinigami training, Hollow abilities, Shikai/Bankai prerequisites and Soul Society hierarchy. Keep the chosen era and canon cast consistent; unlock powers only through earned mastery.'
+        },
+        'dragon-ball': {
+          label:'Dragon Ball',world:'Dragon Ball',currencyLabel:'Zeni',bountyLabel:'Reputation',powerLabel:'Ki & Transformations',
+          defaultRules:'Use era-appropriate fighters, Ki control and stamina, technique mastery, and earned transformations. Power differences remain meaningful; distinguish martial skill from raw strength.'
+        },
+        'star-wars': {
+          label:'Star Wars',world:'Star Wars',currencyLabel:'Credits',bountyLabel:'Faction Standing / Bounty',powerLabel:'Force & Lightsaber',
+          defaultRules:'Respect the chosen continuity and era, Force training and discipline, lightsaber techniques, faction knowledge, travel and political consequences. Do not give every Force-sensitive character the same powers.'
+        },
         'custom': {
           label: 'Custom Anime / World',
           world: '',
@@ -1848,7 +1860,8 @@
         arr('abilities',v=>obj(v)&&str(v.name));
         arr('titles',str);
         arr('factions',v=>obj(v)&&str(v.name));
-        arr('quests',v=>obj(v)&&str(v.title));
+        arr('quests',v=>obj(v)&&str(v.title)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.type==null||['quest','clock'].includes(v.type))&&(v.status==null||['active','completed','failed'].includes(v.status)));
+        arr('witnesses',safeId);
         return patch;
       }
 
@@ -2024,7 +2037,7 @@
       function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
         const nextState = deepClone(campaignState);
         const npcMap = new Map(existingNpcs.map(n => [n.id, deepClone(n)]));
-        const touchedNpcsBefore = {};
+        const touchedNpcsBefore = Object.create(null);
         const upsertedNpcs = [];
         const currencyLabel = nextState.currencyLabel || 'Money';
         const events = {
@@ -2033,7 +2046,9 @@
           skillUpdates: [],
           newAbilities: [],
           items: [],
-          titles: []
+          titles: [],
+          relationships: [],
+          clockEvents: []
         };
 
         if (patch.time && typeof patch.time === 'object') {
@@ -2056,20 +2071,24 @@
           const moneyDelta = Number(patch.pc.moneyChange) || 0;
 
           if (hpDelta !== 0) {
-            pc.hp = clamp((pc.hp || 0) + hpDelta, 0, pc.maxHp);
-            events.deltas.push({ label: 'Health', delta: hpDelta });
+            const before=pc.hp||0;
+            pc.hp = clamp(before + hpDelta, 0, pc.maxHp);
+            if(pc.hp!==before)events.deltas.push({ label: 'Health', delta: pc.hp-before });
           }
           if (staDelta !== 0) {
-            pc.stamina = clamp((pc.stamina || 0) + staDelta, 0, pc.maxStamina);
-            events.deltas.push({ label: 'Stamina', delta: staDelta });
+            const before=pc.stamina||0;
+            pc.stamina = clamp(before + staDelta, 0, pc.maxStamina);
+            if(pc.stamina!==before)events.deltas.push({ label: 'Stamina', delta: pc.stamina-before });
           }
           if (engDelta !== 0) {
-            pc.energy = clamp((pc.energy || 0) + engDelta, 0, pc.maxEnergy);
-            events.deltas.push({ label: 'Energy', delta: engDelta });
+            const before=pc.energy||0;
+            pc.energy = clamp(before + engDelta, 0, pc.maxEnergy);
+            if(pc.energy!==before)events.deltas.push({ label: 'Energy', delta: pc.energy-before });
           }
           if (moneyDelta !== 0) {
-            pc.money = Math.max(0, (pc.money || 0) + moneyDelta);
-            events.deltas.push({ label: currencyLabel, delta: moneyDelta, kind: 'gold' });
+            const before=pc.money||0;
+            pc.money = Math.max(0, before + moneyDelta);
+            if(pc.money!==before)events.deltas.push({ label: currencyLabel, delta: pc.money-before, kind: 'gold' });
           }
           if (patch.pc.bounty !== undefined && patch.pc.bounty !== null && patch.pc.bounty !== pc.bounty) {
             pc.bounty = patch.pc.bounty;
@@ -2135,9 +2154,11 @@
           pc.items = Array.isArray(pc.items) ? pc.items : [];
           for (const incItem of patch.items) {
             if (!incItem || !incItem.name) continue;
-            const change = Number(incItem.change) || 0;
-            if (change === 0) continue;
+            const requested = Number(incItem.change) || 0;
             const idx = pc.items.findIndex(it => normalizeKey(it.name) === normalizeKey(incItem.name));
+            const available = idx < 0 ? 0 : Math.max(0,Number(pc.items[idx].qty)||0);
+            const change = Math.max(-available, requested);
+            if (change === 0) continue;
             if (idx === -1) {
               if (change > 0) {
                 pc.items.push({
@@ -2147,7 +2168,7 @@
                 });
               }
             } else {
-              pc.items[idx].qty = (pc.items[idx].qty || 1) + change;
+              pc.items[idx].qty = available + change;
               if (incItem.note) pc.items[idx].note = String(incItem.note);
               if (pc.items[idx].qty <= 0) pc.items.splice(idx, 1);
             }
@@ -2188,7 +2209,7 @@
           }
         }
 
-        const idAliasMap = {};
+        const idAliasMap = Object.create(null);
         if (Array.isArray(patch.npcs)) {
           for (const incNpc of patch.npcs) {
             if (!incNpc || (!incNpc.name && !incNpc.id)) continue;
@@ -2288,43 +2309,33 @@
           nextState.present = resolvedPresent;
         }
         nextState.present = Array.isArray(nextState.present) ? nextState.present : [];
-        // Ensure anyone who spoke/acted in patch.npcs is present
-        for (const uid of upsertedNpcs) {
-          if (!nextState.present.includes(uid)) nextState.present.push(uid);
-        }
-        // Auto-detect known campaign NPCs explicitly mentioned by name in the chapter prose
-        if (proseText) {
-          const allKnown = Array.from(npcMap.values());
-          for (const kn of allKnown) {
-            if (nextState.present.includes(kn.id)) continue;
-            const namesToCheck = [kn.name].concat(kn.aliases || []).filter(nm => nm && nm.trim().length >= 3);
-            const firstWord = String(kn.name || '').trim().split(/\s+/)[0];
-            if (firstWord && firstWord.length >= 4 && !namesToCheck.includes(firstWord)) namesToCheck.push(firstWord);
-            const mentionedInProse = namesToCheck.some(nm => {
-              const esc = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-              return new RegExp('\\b' + esc + '\\b', 'i').test(proseText);
-            });
-            if (mentionedInProse) nextState.present.push(kn.id);
-          }
-        }
-
-        // Scene Witness Broadcast: any NPC in present who didn't get a custom memory this turn logs [Witnessed]
-        const pubEv = patch.publicEvent && String(patch.publicEvent).trim() ? String(patch.publicEvent).trim() : '';
-        if (pubEv && Array.isArray(nextState.present)) {
-          const spokeIds = new Set(upsertedNpcs);
-          for (const pid of nextState.present) {
-            if (spokeIds.has(pid)) continue;
-            const bystander = npcMap.get(pid);
-            if (!bystander || bystander.status === 'dead') continue;
-            if (!(bystander.id in touchedNpcsBefore)) {
-              const orig = existingNpcs.find(n => n.id === bystander.id);
-              touchedNpcsBefore[bystander.id] = orig ? deepClone(orig) : null;
+        // The explicit end-of-scene roster is authoritative. Names in prose and off-screen
+        // updates must never silently grant physical presence or witness knowledge.
+        nextState.present = nextState.present.filter(id => npcMap.has(id) && npcMap.get(id).status !== 'dead');
+        const sceneIds = new Set([...(campaignState.present || []), ...nextState.present]);
+        const pubEv = typeof patch.publicEvent === 'string' ? patch.publicEvent.trim() : '';
+        if (pubEv && Array.isArray(patch.witnesses)) {
+          const witnessed = new Set();
+          for (const raw of patch.witnesses) {
+            const ref = slugify(raw), id = idAliasMap[ref] || ref;
+            if (witnessed.has(id) || !sceneIds.has(id)) continue;
+            witnessed.add(id);
+            const npc = npcMap.get(id);
+            if (!npc || npc.status === 'dead') continue;
+            if (!(id in touchedNpcsBefore)) {
+              const original=existingNpcs.find(n=>n.id===id);
+              touchedNpcsBefore[id]=original?deepClone(original):null;
             }
-            bystander.memories = Array.isArray(bystander.memories) ? bystander.memories : [];
-            bystander.memories.push({ turn: turnNumber, text: '[Witnessed] ' + pubEv, witnessed: true });
-            npcMap.set(bystander.id, bystander);
-            upsertedNpcs.push(bystander.id);
+            npc.memories=Array.isArray(npc.memories)?npc.memories:[];
+            if (!npc.memories.some(m=>m.turn===turnNumber)) npc.memories.push({turn:turnNumber,text:'[Witnessed] '+pubEv,witnessed:true});
+            if(!upsertedNpcs.includes(id))upsertedNpcs.push(id);
           }
+        }
+        for (const id of upsertedNpcs) {
+          const before=touchedNpcsBefore[id], after=npcMap.get(id);
+          const oldRelation=before?.relation || 'Unknown';
+          const newRelation=after?.relation || 'Neutral';
+          if(oldRelation!==newRelation) events.relationships.push({id,name:after.name,from:oldRelation,to:newRelation});
         }
 
         // Quests & World Clocks updates
@@ -2339,6 +2350,7 @@
               if (q.progress !== undefined && q.progress !== null) existingQ.progress = String(q.progress);
               if (q.note) existingQ.note = String(q.note);
               if (q.type) existingQ.type = String(q.type).toLowerCase();
+              if (Number.isSafeInteger(q.dueDay) && q.dueDay > 0 && q.dueDay !== existingQ.dueDay) { existingQ.dueDay=q.dueDay; delete existingQ.dueReachedTurn; }
             } else {
               nextState.quests.push({
                 id: slugify(qTitle) + '-' + Date.now().toString(36),
@@ -2346,10 +2358,24 @@
                 type: String(q.type || 'quest').toLowerCase(),
                 status: String(q.status || 'active').toLowerCase(),
                 progress: String(q.progress || 'In progress'),
-                note: String(q.note || '')
+                note: String(q.note || ''),
+                ...(Number.isSafeInteger(q.dueDay)&&q.dueDay>0?{dueDay:q.dueDay}:{})
               });
               events.deltas.push({ label: q.type === 'clock' ? 'World Clock' : 'Quest', text: qTitle, kind: 'info' });
             }
+          }
+        }
+
+        // Advance scheduled world clocks from the committed in-world day, never wall time.
+        // A due clock signals a consequence for the narrator; it does not invent an outcome.
+        for(const q of nextState.quests || []){
+          if(q.type!=='clock'||q.status!=='active'||!Number.isSafeInteger(q.dueDay))continue;
+          const days=q.dueDay-nextState.time.day;
+          q.progress=days>0?days+' day'+(days===1?'':'s')+' remaining':'Due — awaiting world resolution';
+          if(days<=0&&!q.dueReachedTurn){
+            q.dueReachedTurn=turnNumber;
+            events.clockEvents.push({id:q.id,title:q.title,dueDay:q.dueDay});
+            events.deltas.push({label:'World Clock Due',text:q.title,kind:'info'});
           }
         }
 
@@ -2569,10 +2595,11 @@
   "newAbilities": [{"name": "Technique name", "desc": "one or two sentences"}],
   "npcs": [{"id": "character-slug", "name": "Full Name", "role": "...", "look": "...", "status": "alive|injured|dead|captured", "health": 100, "relation": "...", "agenda": "their private current goal or scheme", "inParty": false, "memory": "one sentence from their POV", "pinMemory": false}],
   "present": ["character-slug"],
-  "publicEvent": "Short 1-sentence summary of any public/visible event witnessed by bystanders in the room, or null if private/quiet.",
+  "publicEvent": "Short public event summary, or null",
+  "witnesses": ["explicit NPC ids who actually witnessed that public event"],
   "rumor": "Optional 1-sentence rumor spreading beyond this room after a major public deed, or null.",
   "factions": [{"name": "Faction Name", "standing": "e.g. Respected / Wanted / Neutral", "note": "brief reason"}],
-  "quests": [{"title": "Optional quest or off-screen world clock", "type": "quest|clock", "status": "active|completed|failed", "progress": "e.g. 2 days left", "note": "..."}],
+  "quests": [{"title": "Optional quest or off-screen world clock", "type": "quest|clock", "status": "active|completed|failed", "progress": "e.g. 2 days left", "note": "...", "dueDay": null}],
   "titles": [],
   "chronicle": "One sentence of what happened this turn."
 }`,
@@ -2582,7 +2609,12 @@
           '- Set "publicEvent" ONLY for notable public events visible to the room (keep null for quiet/private exchanges).',
           '- Every character who speaks or acts MUST appear in "npcs" (even if "memory": null) with their current status/health/relation/agenda.',
           '- Known characters MUST reuse their exact existing "id".',
-          '- "present" MUST list the ids of all NPCs physically in the scene at the END of the turn.',
+          '- "present" MUST list only the ids of NPCs physically in the scene at the END of the turn. Off-screen changes and names mentioned in dialogue do not make anyone present.',
+          '- For public events, list explicit "witnesses" who actually observed it; do not include anyone absent. Off-screen NPCs can act independently, but their knowledge must originate from their own scenes or plausible communication.',
+          '- For scheduled world clocks, optionally set dueDay to the absolute campaign day. When a clock is due, narrate plausible consequences and update status only when actually resolved. Do not force the protagonist to participate.',
+          '- Off-screen factions and NPCs have independent goals, preparation, travel, and consequences; do not freeze the world around the protagonist. Ordinary quiet moments need not trigger drama.',
+          '- Assess established power, technique mastery, terrain, readiness, injuries and resource costs; never scale weaker or stronger opponents to the protagonist merely to manufacture suspense.',
+          '- Do not report more inventory consumption than the protagonist owns. Do not award XP for repetitive chatter or unearned feats.',
           '- Omit unchanged skills/items/newAbilities/titles (empty arrays [] are fine). Do not wrap JSON in commentary.'
         ].join('\n');
 
@@ -2707,7 +2739,7 @@
           rumorsList.length ? 'Rumors: ' + rumorsList.map(r => `[T${r.turn}] ${r.text}`).join(' | ') : '',
           '',
           '=== ACTIVE QUESTS & WORLD CLOCKS ===',
-          activeQuests.length ? activeQuests.map(q => `- [${q.type.toUpperCase()}] ${q.title} (${q.progress})${q.note ? ': ' + q.note : ''}`).join('\n') : 'None active.',
+          activeQuests.length ? activeQuests.map(q => `- [${q.type.toUpperCase()}] ${q.title} (${q.progress})${q.dueDay ? ' · Due Day '+q.dueDay : ''}${q.note ? ': ' + q.note : ''}`).join('\n') : 'None active.',
           '',
           '=== ACTIVE LOREBOOK ENTRIES ===',
           activeLore.length ? activeLore.map(l => `[${l.title}]: ${l.content}`).join('\n') : 'None triggered this turn.',
@@ -4467,7 +4499,7 @@ alter table portraits disable row level security;`;
                     <button class="pin-mem-btn" data-del-quest="${escapeHtml(q.id)}">&times;</button>
                   </div>
                 </div>
-                <div class="tray-item-sub">${escapeHtml(q.progress || '')}${q.note ? ' — ' + escapeHtml(q.note) : ''}</div>
+                <div class="tray-item-sub">${escapeHtml(q.progress || '')}${q.dueDay ? ' · Due Day '+escapeHtml(String(q.dueDay)) : ''}${q.note ? ' — ' + escapeHtml(q.note) : ''}</div>
               </div>
             `;
           }
@@ -4694,6 +4726,10 @@ alter table portraits disable row level security;`;
           <div class="kv-box"><div class="kv-label">Known Aliases</div><div class="kv-val" style="font-size:14px;">${escapeHtml((npc.aliases || []).join(', ') || 'None')}</div></div>
         </div>
 
+        ${(() => {
+          const history=App.turns.flatMap(t=>(t.events?.relationships||[]).filter(r=>r.id===npc.id).map(r=>({...r,turn:t.turnNumber}))).reverse();
+          return history.length?`<div><div class="section-label">Relationship History (${history.length})</div>${history.map(r=>`<div class="memory-item"><span class="memory-turn">Turn ${r.turn}</span><div>${escapeHtml(r.from)} → ${escapeHtml(r.to)}</div></div>`).join('')}</div>`:'';
+        })()}
         ${npc.look ? `<div><div class="section-label">Appearance</div><div class="tray-item-sub">${escapeHtml(npc.look)}</div></div>` : ''}
         ${npc.agenda ? `<div><div class="section-label">Private Agenda</div><div class="tray-item-sub" style="color:var(--gold);">${escapeHtml(npc.agenda)}</div></div>` : ''}
         ${npc.memorySummary ? `<div><div class="section-label">Long-Term Memory Digest</div><div class="tray-item-sub" style="background:rgba(255,255,255,0.04);padding:9px 11px;border-radius:10px;border:1px solid var(--border);">${escapeHtml(npc.memorySummary)}</div></div>` : ''}

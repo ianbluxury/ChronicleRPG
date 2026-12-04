@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.4 — World and mechanics foundation
+- Fixed automatic false scene presence: explicit end-of-scene roster, no name-based joining, off-screen updates do not imply presence, and broadcast memories require explicit witnesses who were in the prior or current scene. No backfill of historical false memories.
+- Relationship changes are recorded in committed turn events and displayed in NPC relationship history. Scheduled world clocks use absolute dueDay and campaign time, signal due once, and await narrative resolution. Legacy quests without due dates retain behavior.
+- Added Bleach, Dragon Ball and Star Wars starting rule presets; expanded narrator rules for off-screen action, power scaling and earned progression. These are rule prompts, not comprehensive canon databases or autonomous simulation.
+- Stat delta display reflects actual clamped changes; inventory consumption cannot exceed ownership. 14 targeted engine tests passed; browser/backend syntax passed. Live browser/model/remote testing and other gameplay systems remain outstanding.
+
 ## Checkpoint 2.0.0-dev.3 — Reconciliation and episodic memory
 - Reconciled upstream main 701e0afeea53f9d54527577c28c9570ba49e9a38: retained iPhone metadata, replaced basic recall with ranked whole-token recall across older chapters (bounded context, matching excerpts, turn IDs); did not adopt upstream blind sequential retries or re-extraction of committed chapters because they bypass transactional integrity. This is a deliberate conflict resolution; existing historical parse errors require a separate repair flow.
 - Added per-NPC query-sensitive older memory recall with first/recent/core memories and bounded prompt selection. Original stored memories remain unmodified. Narrator receives explicit fog-of-war boundaries for historical excerpts; model compliance still needs tests.
