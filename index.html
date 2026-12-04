@@ -1816,6 +1816,39 @@
         }
       }
 
+      function validatePatch(patch, currentDay = 1, opening = false) {
+        const fail = message => { throw new Error(message); };
+        const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+        const str = v => typeof v === 'string' && v.trim().length > 0;
+        const num = (v,min,max) => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
+        const check = (v, test, label) => { if (v !== undefined && v !== null && !test(v)) fail('Invalid ' + label); };
+        const arr = (key, validate) => {
+          if (patch[key] === undefined) return;
+          if (!Array.isArray(patch[key]) || patch[key].length > 256) fail('Invalid ' + key);
+          for (const v of patch[key]) if (!validate(v)) fail('Invalid ' + key + ' entry');
+        };
+        if (!obj(patch) || !str(patch.chronicle)) fail('Missing state chronicle');
+        if (!obj(patch.time) || !num(patch.time.day,opening ? 1 : currentDay,100000) || !str(patch.time.timeOfDay) || !str(patch.time.location)) fail('Invalid or missing timeline');
+        if (!obj(patch.pc)) fail('Missing protagonist state');
+        for (const key of ['hpChange','staminaChange','energyChange','moneyChange']) check(patch.pc[key],v=>num(v,-1000000000,1000000000),'pc.'+key);
+        for (const key of ['level','maxHp','maxStamina','maxEnergy']) check(patch.pc[key],v=>num(v,1,1000000),'pc.'+key);
+        for (const key of ['money','abilityPoints','attributePoints']) check(patch.pc[key],v=>num(v,0,1000000000),'pc.'+key);
+        check(patch.pc.statusEffects,v=>Array.isArray(v)&&v.every(str),'statusEffects');
+        check(patch.xp,v=>num(v,0,1000000),'xp');
+        if (!Array.isArray(patch.npcs) || !Array.isArray(patch.present)) fail('Missing NPC or present roster');
+        const safeId = v => str(v) && !['__proto__','constructor','prototype'].includes(v.trim().toLowerCase());
+        arr('npcs',v=>obj(v)&&safeId(v.id)&&str(v.name)&&(v.health==null||num(v.health,0,100))&&(v.inParty==null||typeof v.inParty==='boolean')&&(v.status==null||['alive','injured','dead','captured'].includes(v.status)));
+        arr('present',safeId);
+        arr('skills',v=>obj(v)&&str(v.name)&&(v.xp==null||num(v.xp,0,1000000))&&(v.level==null||num(v.level,1,1000000)));
+        arr('items',v=>obj(v)&&str(v.name)&&(opening?num(v.qty,1,1000000000):num(v.change,-1000000000,1000000000)));
+        arr('newAbilities',v=>obj(v)&&str(v.name));
+        arr('abilities',v=>obj(v)&&str(v.name));
+        arr('titles',str);
+        arr('factions',v=>obj(v)&&str(v.name));
+        arr('quests',v=>obj(v)&&str(v.title));
+        return patch;
+      }
+
       function parseStateResponse(rawText) {
         const text = String(rawText || '');
         const markerMatch = text.match(/(?:\*\*)?<{2,3}\s*STATE\s*>{2,3}(?:\*\*)?/i);
@@ -2728,6 +2761,7 @@
         levelXpNeeded,
         skillXpNeeded,
         parseStateResponse,
+        validatePatch,
         matchNpc,
         selectNpcMemories,
         matchLorebookEntries,
@@ -3309,6 +3343,25 @@ alter table portraits disable row level security;`;
       };
     }
 
+    function applyLocalTurn(store,row,npcs,turn) {
+      const id=row.id;
+      const existing=store.turns[id]||[];
+      const prior=existing.find(t=>t.id===turn.id);
+      if(prior){
+        if(prior.turnNumber!==turn.turnNumber||prior.prose!==turn.prose||prior.playerInput!==turn.playerInput) throw Error('Turn ID conflict.');
+        if(store.campaigns[id]?.state?.turnCount!==turn.turnNumber) throw Error('Campaign has moved on; reload before retrying.');
+        return false;
+      }
+      const last=store.campaigns[id]?.state?.turnCount || existing.reduce((max,t)=>Math.max(max,t.turnNumber||0),0);
+      if(turn.turnNumber!==last+1 || row.state.turnCount!==turn.turnNumber) throw Error('Campaign changed; reload before saving.');
+      const map=new Map((store.characters[id]||[]).map(n=>[n.id,n]));
+      for(const n of npcs||[]) map.set(n.id,n);
+      store.campaigns[id]={...row,updated_at:new Date().toISOString()};
+      store.characters[id]=Array.from(map.values());
+      store.turns[id]=existing.concat(turn);
+      return true;
+    }
+
     function createLocalPreviewStore() {
       function readStore() {
         const raw = safeStorageGet(PREVIEW_STORE_KEY);
@@ -3321,12 +3374,16 @@ alter table portraits disable row level security;`;
       }
 
       function writeStore(data) {
-        safeStorageSet(PREVIEW_STORE_KEY, JSON.stringify(data));
+        if (!safeStorageSet(PREVIEW_STORE_KEY, JSON.stringify(data))) throw new Error('Local storage unavailable or full; no turn saved.');
       }
 
       return {
         isRemote: false,
         backendLabel: 'Local Preview',
+        async commitTurn(row, npcs, turn) {
+          const s = readStore();
+          if (applyLocalTurn(s, row, npcs, turn)) writeStore(s);
+        },
         async testConnection() { return true; },
         async listCampaigns() {
           const s = readStore();
@@ -4387,6 +4444,7 @@ alter table portraits disable row level security;`;
       });
 
       if (App.isStreaming) {
+        sendBtn.disabled = false;
         sendBtn.classList.add('streaming');
         sendBtn.setAttribute('aria-label', 'Stop streaming');
         sendBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
@@ -4395,7 +4453,8 @@ alter table portraits disable row level security;`;
         sendBtn.classList.remove('streaming');
         sendBtn.setAttribute('aria-label', 'Send move');
         sendBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>`;
-        continueBtn.disabled = !App.campaign;
+        continueBtn.disabled = !App.campaign || App.isSaving || Boolean(App.pendingUnsavedTurn);
+        sendBtn.disabled = App.isSaving || Boolean(App.pendingUnsavedTurn);
       }
     }
 
@@ -5034,12 +5093,34 @@ alter table portraits disable row level security;`;
     }
 
     async function finalizeRawReply(rawReply, mode, playerInput) {
+      App.isSaving = true;
+      updateInputState();
       let parsed = RPGEngine.parseStateResponse(rawReply);
+      const validate = result => {
+        if (!result.ok) return result;
+        try {
+          if (!result.prose.trim()) throw new Error('Missing chapter prose');
+          RPGEngine.validatePatch(result.state, App.campaign.state.time.day || 1);
+          return result;
+        } catch (err) {
+          return { ok: false, prose: result.prose, state: null, error: err.message };
+        }
+      };
+      parsed = validate(parsed);
       if (!parsed.ok && parsed.prose && App.settings.aiProvider !== 'bridge') {
         const recoveredState = await autoExtractMissingState(parsed.prose, mode, playerInput);
         if (recoveredState) {
-          parsed = { ok: true, prose: parsed.prose, state: recoveredState, error: null };
+          parsed = validate({ ok: true, prose: parsed.prose, state: recoveredState, error: null });
         }
+      }
+      if (!parsed.ok) {
+        App.isSaving = false;
+        $('moveInput').value = playerInput;
+        autoResizeTextarea();
+        renderStoryFeed();
+        updateInputState();
+        showToast('Turn not saved: ' + (parsed.error || 'invalid state') + '. Retry your move.', 'error');
+        return false;
       }
       const nextTurnNumber = (App.campaign.state.turnCount || App.turns.length) + 1;
       const turnId = `${App.campaign.id}-t${nextTurnNumber}-${Date.now()}`;
@@ -5074,7 +5155,7 @@ alter table portraits disable row level security;`;
         modelUsed: App.lastModelUsed || ''
       };
 
-      await persistTurnTransaction(newTurn, nextState, nextNpcs, upsertedNpcs);
+      return await persistTurnTransaction(newTurn, nextState, nextNpcs, upsertedNpcs);
     }
 
     async function sendOocQuery(question) {
@@ -5166,7 +5247,7 @@ alter table portraits disable row level security;`;
     }
 
     async function sendTurn(mode, rawInput) {
-      if (App.isStreaming) return;
+      if (App.isStreaming || App.isSaving) return;
       if (!App.campaign) {
         showToast('Start or load a campaign first.', 'error');
         return;
@@ -5249,11 +5330,14 @@ alter table portraits disable row level security;`;
       renderStoryFeed(true);
       try {
         const updatedCampaign = Object.assign({}, App.campaign, { state: nextState });
-        await App.db.upsertCampaign(updatedCampaign);
-        if (upsertedNpcs && upsertedNpcs.length) {
-          await App.db.upsertNpcs(App.campaign.id, upsertedNpcs);
+        if (App.db.commitTurn) {
+          await App.db.commitTurn(updatedCampaign, upsertedNpcs, newTurn);
+        } else {
+          // Legacy remote adapters are still sequential; do not claim atomicity.
+          await App.db.upsertCampaign(updatedCampaign);
+          if (upsertedNpcs && upsertedNpcs.length) await App.db.upsertNpcs(App.campaign.id, upsertedNpcs);
+          await App.db.insertTurn(App.campaign.id, newTurn);
         }
-        await App.db.insertTurn(App.campaign.id, newTurn);
 
         App.isSaving = false;
         App.savingPreviewProse = '';
@@ -5315,7 +5399,7 @@ alter table portraits disable row level security;`;
     }
 
     async function undoLastTurn() {
-      if (!App.campaign || !App.turns.length || App.isStreaming) return false;
+      if (!App.campaign || !App.turns.length || App.isStreaming || App.isSaving || App.pendingUnsavedTurn) return false;
       const lastTurn = App.turns[App.turns.length - 1];
       if (!lastTurn.snapshot) {
         showToast('Cannot undo the starting checkpoint chapter.', 'error');
@@ -5508,7 +5592,15 @@ alter table portraits disable row level security;`;
       App.abortController = null;
 
       const parsed = RPGEngine.parseStateResponse(rawReply);
-      const { state, npcs } = RPGEngine.buildOpeningState(form, parsed.ok ? parsed.state : null);
+      try {
+        if (!parsed.ok || !parsed.prose.trim()) throw new Error(parsed.error || 'Missing opening prose');
+        RPGEngine.validatePatch(parsed.state, 1, true);
+      } catch (err) {
+        showToast('Opening not saved: ' + err.message, 'error');
+        await initApp();
+        return;
+      }
+      const { state, npcs } = RPGEngine.buildOpeningState(form, parsed.state);
       const campRow = { id: cid, world: state.world, title: `${state.pc.name} — ${state.world}`, state };
       const openingTurn = {
         id: `${cid}-t1-${Date.now()}`,
@@ -5665,6 +5757,7 @@ alter table portraits disable row level security;`;
        ========================================================================= */
     $('menuBtn').addEventListener('click', openMenuModal);
     $('syncBtn').addEventListener('click', async () => {
+      if (App.isSaving || App.isStreaming || App.pendingUnsavedTurn) { showToast('Finish or discard the pending turn before syncing.', 'error'); return; }
       showToast('Syncing latest turns from ' + (App.db ? App.db.backendLabel : 'database') + '...', 'info');
       await initApp(true);
       if (App.campaign) showToast('Synced through Turn ' + (App.campaign.state.turnCount || App.turns.length) + '!', 'success');
@@ -5770,12 +5863,13 @@ alter table portraits disable row level security;`;
             showToast('Reading chapter aloud... tap Read again to stop.', 'info');
           }
         }
-        else if (act === 'retry-save' && App.pendingUnsavedTurn) {
+        else if (act === 'retry-save' && App.pendingUnsavedTurn && !App.isSaving) {
           const p = App.pendingUnsavedTurn;
           await persistTurnTransaction(p.turn, p.nextState, p.nextNpcs, p.upsertedNpcs);
-        } else if (act === 'discard-unsaved') {
+        } else if (act === 'discard-unsaved' && !App.isSaving) {
           App.pendingUnsavedTurn = null;
           renderStoryFeed();
+          updateInputState();
         }
         return;
       }
