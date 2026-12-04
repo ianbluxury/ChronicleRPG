@@ -1,3 +1,10 @@
+## Personal preview and staging workbook — 2026-12-04
+- Combined dev.21 Actions run 47292698199 passed engine regression (225 cases) and Chromium/WebKit synthetic mobile smoke.
+- Exact dev.21 HTML deployed to a dedicated Vercel project with authentication enabled for all deployments; READY confirmed. Original GitHub Pages main unchanged. No live AI or physical iPhone verification.
+- New isolated native Google Sheets staging workbook created and verified with four App_* tabs, each 26 columns and A1:C1 key/json/updated_at. No real saves copied. Workbook ID intentionally omitted from public repository.
+- Apps Script deployment remains blocked on owner authorization/configuration; Composio discovered project/version/deployment actions but Google Apps Script has no managed auth configuration. No web app or shared secret created yet. User's narrator is custom OpenAI-compatible OpenUncensored model; credentials never included in source.
+- Next: configure separate Apps Script project with exact backend/Code.gs and manifest, bind only staging spreadsheet, set unique required secret, verify live endpoint and run a disposable narrated campaign.
+
 # Chronicle RPG — Master Ledger
 
 ## Baseline and safety
