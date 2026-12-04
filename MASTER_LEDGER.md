@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.11 — Scheduled NPC activity and directed relationships
+- Added optional training/rest routines for future in-game days, maximum 30 days per plan. Advance only on committed day changes, process each day once, skip party/present/explicitly updated/dead/captured NPCs; no teleportation, real-time tasks or forced narrative outcomes. Rest restores health but does not erase injuries or change status. NPC routine records are included in snapshots/commits and profile UI.
+- Directed NPC-to-NPC relationships with bounded changes, evidence reason and source. Scene updates require both in the prior/current scene; off-screen updates require explicit activity and matching location for both. No automatic reciprocal changes or knowledge transfer. Limited to 200 links per NPC and 12 recent links in prompt.
+- Reserved form ID off blocked; form activation button checks next-turn expiry; prevents acquiring and recovering the same injury in one patch. Both validators updated. 16 targeted synthetic tests and both scripts compile.
+- This is limited deterministic routine simulation, not independent AI agents; travel, factions, universe-specific progression, mobile overhaul, actual AI play and live backend verification remain.
+
 ## Checkpoint 2.0.0-dev.10 — Learned technique mastery, injuries and forms
 - Optional persistent learned technique definitions with immutable resource costs, bounded bonuses, earned mastery and daily XP cap. Tactical selection uses learned technique, stamina/energy costs and mastery; ordinary narrative combat remains available.
 - Structured protagonist injuries persist across turns, penalize tactical performance and require explicit recovery at/after earliest recovery day (or explicit treatment if no day). Tactical knockout no longer automatically sets NPC dead.

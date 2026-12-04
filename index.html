@@ -1863,10 +1863,12 @@
         arr('quests',v=>obj(v)&&str(v.title)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.type==null||['quest','clock'].includes(v.type))&&(v.status==null||['active','completed','failed'].includes(v.status)));
         arr('witnesses',safeId);
         const slugId=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(v)&&safeId(v);
-        arr('techniques',v=>obj(v)&&slugId(v.id)&&str(v.name)&&v.name.length<=120&&['strike','guard','evade','form'].includes(v.kind)&&num(v.energyCost,0,100000)&&num(v.staminaCost,0,100000)&&num(v.bonus,0,40)&&(v.kind!=='form'||num(v.duration,1,20)));
+        arr('techniques',v=>obj(v)&&slugId(v.id)&&v.id!=='off'&&str(v.name)&&v.name.length<=120&&['strike','guard','evade','form'].includes(v.kind)&&num(v.energyCost,0,100000)&&num(v.staminaCost,0,100000)&&num(v.bonus,0,40)&&(v.kind!=='form'||num(v.duration,1,20)));
         arr('techniquePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,0,60));
         arr('injuries',v=>obj(v)&&slugId(v.id)&&str(v.label)&&v.label.length<=160&&num(v.severity,1,3)&&(v.recoverDay==null||num(v.recoverDay,1,100000)));
         arr('injuryRecovery',slugId);
+        arr('npcRoutines',v=>obj(v)&&safeId(v.npcId)&&slugId(v.id)&&['training','rest','cancel'].includes(v.kind)&&(v.kind==='cancel'||(num(v.days,1,30)&&(v.kind==='rest'||(str(v.discipline)&&v.discipline.length<=120&&num(v.dailyXp,1,60))))));
+        arr('npcTies',v=>obj(v)&&safeId(v.fromId)&&safeId(v.toId)&&['scene','offscreen'].includes(v.source)&&str(v.reason)&&v.reason.length<=240&&(v.label==null||(str(v.label)&&v.label.length<=120))&&obj(v.delta)&&Object.keys(v.delta).length>0&&Object.keys(v.delta).every(k=>['trust','respect','affection','rivalry','suspicion'].includes(k)&&num(v.delta[k],-15,15)));
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
         const socialKeys=['trust','respect','affection','rivalry','suspicion'];
         const combatKeys=['power','speed','technique','defense','perception'];
@@ -2131,9 +2133,90 @@
         const knowledge=(p.knowledge||[]).map((f,i)=>({f,i,score:memoryRank(f.text,terms)}));
         const selected=new Set(knowledge.slice(-6).map(x=>x.i));
         for(const x of knowledge.filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.i-a.i).slice(0,8))selected.add(x.i);
-        return {...p,knowledge:knowledge.filter(x=>selected.has(x.i)).map(x=>x.f)};
+        return {...p,ties:(p.ties||[]).slice().sort((a,b)=>(b.lastTurn||0)-(a.lastTurn||0)).slice(0,12),knowledge:knowledge.filter(x=>selected.has(x.i)).map(x=>x.f)};
       }
 
+
+
+      function advanceNpcRoutines(npcMap,previousNpcs,patch,previousState,nextState,aliasMap,touch,events,turn){
+        const resolve=id=>aliasMap[slugify(id)]||slugify(id);
+        const scene=new Set([...(previousState.present||[]),...(nextState.present||[])]);
+        const explicit=new Set((patch.npcs||[]).map(n=>resolve(n.id)));
+        const oldDay=previousState.time.day,day=nextState.time.day;
+        for(const old of previousNpcs){
+          const npc=npcMap.get(old.id),routine=old.intelligence?.routine;
+          if(!npc||!routine||routine.status!=='active'||day<=oldDay)continue;
+          const first=Math.max(oldDay+1,routine.startDay,(routine.processedThrough||0)+1);
+          const last=Math.min(day,routine.endDay);
+          if(last<first)continue;
+          touch(npc.id);
+          const next={...routine,processedThrough:last};
+          let practiced=0,healed=0,skipped=0;
+          for(let d=first;d<=last;d++){
+            // The player scene and explicit narrated actions take precedence. Do not infer
+            // the intervening itinerary of an NPC involved in those scenes.
+            if(scene.has(npc.id)||explicit.has(npc.id)||npc.inParty||['dead','captured'].includes(npc.status)||npc.health<=0){skipped++;continue;}
+            if(routine.kind==='training'&&npc.status==='alive'){
+              const start=events.npcTraining.length;
+              applyNpcProfile(npc,{training:{discipline:routine.discipline,xp:routine.dailyXp}},d,turn,events);
+              practiced+=events.npcTraining.slice(start).reduce((sum,e)=>sum+e.xp,0);
+            }else if(routine.kind==='rest'){
+              const before=npc.health??100;
+              npc.health=Math.min(100,before+5);healed+=npc.health-before;
+            }else skipped++;
+          }
+          if(last>=routine.endDay)next.status='completed';
+          npc.intelligence=npc.intelligence||{};
+          npc.intelligence.routine=next;
+          events.routines.push({npcId:npc.id,id:routine.id,kind:routine.kind,fromDay:first,toDay:last,practiced,healed,skipped,status:next.status});
+        }
+        // Plans are created only for future days. They never retroactively earn XP.
+        for(const update of patch.npcRoutines||[]){
+          const id=resolve(update.npcId),npc=npcMap.get(id);
+          if(!npc||['dead','captured'].includes(npc.status))continue;
+          const old=npc.intelligence?.routine;
+          if(update.kind==='cancel'){
+            if(!old||old.id!==update.id||old.status!=='active')continue;
+            touch(id);npc.intelligence.routine={...old,status:'cancelled'};
+            events.routines.push({npcId:id,id:old.id,kind:'cancelled'});continue;
+          }
+          if(old?.id===update.id||old?.status==='active')continue;
+          touch(id);npc.intelligence=npc.intelligence||{};
+          npc.intelligence.routine={id:update.id,kind:update.kind,startDay:day+1,endDay:day+update.days,processedThrough:day,status:'active',...(update.kind==='training'?{discipline:update.discipline,dailyXp:update.dailyXp}:{})};
+          events.routines.push({npcId:id,id:update.id,kind:'scheduled',activity:update.kind,startDay:day+1,endDay:day+update.days});
+        }
+      }
+      function applyNpcTies(npcMap,patch,sceneIds,aliasMap,touch,turn,events){
+        const resolve=id=>aliasMap[slugify(id)]||slugify(id);
+        const updates=new Map((patch.npcs||[]).map(n=>[resolve(n.id),n]));
+        const seen=new Set();
+        for(const tie of patch.npcTies||[]){
+          const fromId=resolve(tie.fromId),toId=resolve(tie.toId),from=npcMap.get(fromId),to=npcMap.get(toId),key=fromId+'::'+toId;
+          if(!from||!to||fromId===toId||from.status==='dead'||to.status==='dead'||seen.has(key))continue;
+          let allowed=false;
+          if(tie.source==='scene')allowed=sceneIds.has(fromId)&&sceneIds.has(toId);
+          else if(tie.source==='offscreen'){
+            const a=updates.get(fromId)?.profile,b=updates.get(toId)?.profile;
+            allowed=!sceneIds.has(fromId)&&!sceneIds.has(toId)&&!!a?.activity&&!!b?.activity&&!!a?.location&&!!b?.location&&normalizeKey(a.location)===normalizeKey(b.location);
+          }
+          if(!allowed)continue;
+          const list=from.intelligence?.ties||[];
+          let link=list.find(x=>x.targetId===toId);
+          if(!link&&list.length>=200)continue;
+          touch(fromId);from.intelligence=from.intelligence||{};from.intelligence.ties=list;
+          if(!link){link={targetId:toId,label:'Established',dimensions:{}};list.push(link);}
+          const delta={};
+          for(const axis of SOCIAL_AXES){
+            if(!Number.isSafeInteger(tie.delta[axis]))continue;
+            const prior=link.dimensions[axis]||0,next=clamp(prior+clamp(tie.delta[axis],-15,15),-100,100);
+            link.dimensions[axis]=next;if(next!==prior)delta[axis]=next-prior;
+          }
+          if(tie.label)link.label=tie.label;
+          link.lastTurn=turn;link.reason=tie.reason;link.source=tie.source;
+          events.npcTies.push({fromId,toId,label:link.label,delta,reason:tie.reason,source:tie.source});
+          seen.add(key);
+        }
+      }
 
       function learnedTechnique(pc,t){return !!t&&(pc.abilities||[]).some(a=>normalizeKey(a.name)===normalizeKey(t.name));}
       function masteryNeeded(level){return 30+20*level;}
@@ -2166,7 +2249,7 @@
         if(Array.isArray(pc.injuries)){
           const recovered=new Set(patch.injuryRecovery||[]);
           pc.injuries=pc.injuries.filter(i=>{
-            if(recovered.has(i.id)&&(i.recoverDay===null||i.recoverDay===undefined||day>=i.recoverDay)){
+            if(recovered.has(i.id)&&i.acquiredTurn!==turn&&(i.recoverDay===null||i.recoverDay===undefined||day>=i.recoverDay)){
               events.injuries.push({id:i.id,label:i.label,kind:'recovered'});return false;
             }return true;
           });
@@ -2218,7 +2301,7 @@
           titles: [],
           relationships: [],
           socialChanges: [], npcTraining: [], knowledge: [],
-          techniques: [], injuries: [], forms: [], clockEvents: []
+          techniques: [], injuries: [], forms: [], routines: [], npcTies: [], clockEvents: []
         };
 
         if (patch.time && typeof patch.time === 'object') {
@@ -2505,10 +2588,13 @@
             if(!upsertedNpcs.includes(id))upsertedNpcs.push(id);
           }
         }
-        applyKnowledge(npcMap,existingNpcs,patch,sceneIds,idAliasMap,id=>{
+        const touchNpc=id=>{
           if(!(id in touchedNpcsBefore)){const old=existingNpcs.find(n=>n.id===id);touchedNpcsBefore[id]=old?deepClone(old):null;}
           if(!upsertedNpcs.includes(id))upsertedNpcs.push(id);
-        },turnNumber,events);
+        };
+        applyKnowledge(npcMap,existingNpcs,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events);
+        advanceNpcRoutines(npcMap,existingNpcs,patch,campaignState,nextState,idAliasMap,touchNpc,events,turnNumber);
+        applyNpcTies(npcMap,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events);
         for (const id of upsertedNpcs) {
           const before=touchedNpcsBefore[id], after=npcMap.get(id);
           const oldRelation=before?.relation || 'Unknown';
@@ -2826,6 +2912,8 @@
   "publicEvent": "Short public event summary, or null",
   "witnesses": ["explicit NPC ids who actually witnessed that public event"],
   "knowledge": [],
+  "npcRoutines": [],
+  "npcTies": [],
   "rumor": "Optional 1-sentence rumor spreading beyond this room after a major public deed, or null.",
   "factions": [{"name": "Faction Name", "standing": "e.g. Respected / Wanted / Neutral", "note": "brief reason"}],
   "quests": [{"title": "Optional quest or off-screen world clock", "type": "quest|clock", "status": "active|completed|failed", "progress": "e.g. 2 days left", "note": "...", "dueDay": null}],
@@ -2844,6 +2932,8 @@
           '- Off-screen factions and NPCs have independent goals, preparation, travel, and consequences; do not freeze the world around the protagonist. Ordinary quiet moments need not trigger drama.',
           '- Optional NPC fields: profile {personality,ambition,fear,location,activity}; socialDelta {trust,respect,affection,rivalry,suspicion} signed integers -15 to +15 only for earned changes; training {discipline,xp} 0-100 only after actual practice. Preserve established personality and never treat silence as consent or affection.',
           '- Optional combatProfile {power,speed,technique,defense,perception}, all integers 1-1000 on a consistent campaign-local scale, initially calibrated from established lore. Set pc.combatProfile and encountered combatants when missing; never re-rate opponents to match the player. Existing ratings persist. Use the full scale for meaningful differences.',
+          '- Optional npcRoutines [{npcId,id,kind,days,discipline,dailyXp}] schedule an independent NPC training or rest routine for 1-30 future days. kind=training/rest/cancel; cancel by existing id. Training gains 1-60 XP per eligible day. Do not schedule the player party or invent travel. Existing routines do not restart. The engine advances them on committed day changes; narrative scenes take priority.',
+          '- Optional npcTies [{fromId,toId,source,label,delta,reason}] are directed NPC-to-NPC relationship changes. delta uses the same five social axes, -15 to +15. source=scene for both present or offscreen only when both have explicit matching location and activity updates. No automatic reciprocal feelings or knowledge sharing.',
           '- Record durable factual knowledge with knowledge [{npcId,id,text,source,sourceId}]. Use stable fact IDs. source=witness only for direct observation; source=communication only for an explicitly narrated transfer from a present NPC who already knows the identical fact; source=self only for an NPC’s own documented activity. No access to other characters’ thoughts or private scenes. Do not confuse belief with confirmed fact.',
           '- Assess established power, technique mastery, terrain, readiness, injuries and resource costs; never scale weaker or stronger opponents to the protagonist merely to manufacture suspense.',
           '- Optional techniques [{id,name,kind,energyCost,staminaCost,bonus,duration}] register only already learned abilities (kind strike/guard/evade/form; bonus integer 0-40 percent; form duration 1-20 turns). Do not redefine existing costs or invent powers. techniquePractice [{id,xp}] tracks earned practice (0-60), not idle dialogue.',
@@ -2882,7 +2972,9 @@
             const latestMem = (n.memories || []).length ? n.memories[n.memories.length - 1] : null;
             const rawHook = n.memorySummary || (pinnedMem && pinnedMem.text) || (latestMem && latestMem.text) || 'Established NPC.';
             const hook = String(rawHook).replace(/\s+/g, ' ').trim().slice(0, 220);
-            return `- ${n.name} (id: ${n.id}) | ${n.role || 'NPC'} | Relation: ${n.relation || 'Neutral'} | History: ${hook}`;
+            const routine=n.intelligence?.routine;
+            const plan=routine?.status==='active'?` | Routine: ${routine.kind} Days ${routine.startDay}-${routine.endDay}${routine.discipline?' ('+routine.discipline+')':''}`:'';
+            return `- ${n.name} (id: ${n.id}) | ${n.role || 'NPC'} | Relation: ${n.relation || 'Neutral'} | History: ${hook}${plan}`;
           });
         const activeLore = matchLorebookEntries(campaignState.lorebook, recentText);
         const activeQuests = (campaignState.quests || []).filter(q => q.status === 'active');
@@ -4532,6 +4624,10 @@ alter table portraits disable row level security;`;
       const ev = turn.events || {};
       let html = '';
 
+      if((ev.routines||[]).some(x=>x.practiced||x.healed)){
+        const count=ev.routines.filter(x=>x.practiced||x.healed).length;
+        html+=`<div class="chips-row"><span class="stat-chip info">Off-screen routines advanced · ${count} NPCs</span></div>`;
+      }
       for(const x of ev.techniques||[])html+=`<div class="chips-row"><span class="stat-chip gold">${escapeHtml(x.name)} · ${x.kind==='registered'?'Technique registered':'Mastery '+x.mastery+' · +'+x.xp+' XP'}</span></div>`;
       for(const x of ev.injuries||[])html+=`<div class="chips-row"><span class="stat-chip ${x.kind==='acquired'?'neg':'pos'}">${escapeHtml(x.label)} · ${escapeHtml(x.kind)}</span></div>`;
       for(const x of ev.forms||[])html+=`<div class="chips-row"><span class="stat-chip info">${escapeHtml(x.name)} · ${escapeHtml(x.kind)}</span></div>`;
@@ -4744,7 +4840,7 @@ alter table portraits disable row level security;`;
             <div class="tray-item">
               <div class="tray-item-top"><span>${escapeHtml(ab.name)}</span></div>
               <div class="tray-item-sub">${escapeHtml(ab.desc)}</div>
-              ${tech?`<div class="tray-item-sub">Mastery ${tech.mastery} · ${tech.xp}/${RPGEngine.masteryNeeded(tech.mastery)} XP · ${tech.energyCost} energy · ${tech.staminaCost} stamina</div>${tech.kind==='form'?`<button class="action-pill-btn" data-form-action="${escapeHtml(pc.activeForm?.id===tech.id?'off':tech.id)}">${pc.activeForm?.id===tech.id?'Revert form':'Activate form'}</button>`:''}`:''}
+              ${tech?`<div class="tray-item-sub">Mastery ${tech.mastery} · ${tech.xp}/${RPGEngine.masteryNeeded(tech.mastery)} XP · ${tech.energyCost} energy · ${tech.staminaCost} stamina</div>${tech.kind==='form'?`<button class="action-pill-btn" data-form-action="${escapeHtml(RPGEngine.activeFormFor(pc,(st.turnCount||0)+1)?.id===tech.id?'off':tech.id)}">${RPGEngine.activeFormFor(pc,(st.turnCount||0)+1)?.id===tech.id?'Revert form':'Activate form'}</button>`:''}`:''}
             </div>
           `;
         }
@@ -5078,6 +5174,8 @@ alter table portraits disable row level security;`;
           ${['personality','ambition','fear','location','activity'].filter(k=>npc.intelligence[k]).map(k=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(k.charAt(0).toUpperCase()+k.slice(1))}</div><div class="tray-item-sub">${escapeHtml(npc.intelligence[k])}</div></div>`).join('')}
           ${Object.keys(npc.intelligence.social||{}).length?`<div class="section-label">Relationship dimensions</div><div class="kv-grid">${Object.entries(npc.intelligence.social).map(([k,v])=>`<div class="kv-box"><div class="kv-label">${escapeHtml(k)}</div><div class="kv-val">${escapeHtml(String(v))}</div></div>`).join('')}</div>`:''}
           ${(npc.intelligence.training||[]).length?`<div class="section-label">Independent training</div>${npc.intelligence.training.map(s=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(s.name)} · Lv ${escapeHtml(String(s.level))}</div></div>`).join('')}`:''}
+          ${npc.intelligence.routine?`<div class="section-label">Independent routine</div><div class="tray-item"><div class="tray-item-top">${escapeHtml(npc.intelligence.routine.kind)} · ${escapeHtml(npc.intelligence.routine.status)}</div><div class="tray-item-sub">Day ${npc.intelligence.routine.startDay}–${npc.intelligence.routine.endDay}${npc.intelligence.routine.discipline?' · '+escapeHtml(npc.intelligence.routine.discipline):''}</div></div>`:''}
+          ${(npc.intelligence.ties||[]).length?`<div class="section-label">Relationships with other NPCs</div>${npc.intelligence.ties.map(t=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(App.npcs.find(n=>n.id===t.targetId)?.name||t.targetId)} · ${escapeHtml(t.label)}</div><div class="tray-item-sub">${Object.entries(t.dimensions||{}).map(([k,v])=>escapeHtml(k+': '+v)).join(' · ')}</div><div class="tray-item-sub">${escapeHtml(t.reason||'')}</div></div>`).join('')}`:''}
           ${(npc.intelligence.knowledge||[]).length?`<div class="section-label">Recorded knowledge (${npc.intelligence.knowledge.length})</div>${npc.intelligence.knowledge.slice().reverse().map(f=>`<div class="memory-item"><span class="memory-turn">Turn ${escapeHtml(String(f.turn))} · ${escapeHtml(f.source)}</span><div>${escapeHtml(f.text)}</div></div>`).join('')}`:''}
           </div>` : ''}
         ${npc.look ? `<div><div class="section-label">Appearance</div><div class="tray-item-sub">${escapeHtml(npc.look)}</div></div>` : ''}

@@ -31,10 +31,12 @@ function validatePatch(patch, currentDay = 1, opening = false) {
         arr('quests',v=>obj(v)&&str(v.title)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.type==null||['quest','clock'].includes(v.type))&&(v.status==null||['active','completed','failed'].includes(v.status)));
         arr('witnesses',safeId);
         const slugId=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(v)&&safeId(v);
-        arr('techniques',v=>obj(v)&&slugId(v.id)&&str(v.name)&&v.name.length<=120&&['strike','guard','evade','form'].includes(v.kind)&&num(v.energyCost,0,100000)&&num(v.staminaCost,0,100000)&&num(v.bonus,0,40)&&(v.kind!=='form'||num(v.duration,1,20)));
+        arr('techniques',v=>obj(v)&&slugId(v.id)&&v.id!=='off'&&str(v.name)&&v.name.length<=120&&['strike','guard','evade','form'].includes(v.kind)&&num(v.energyCost,0,100000)&&num(v.staminaCost,0,100000)&&num(v.bonus,0,40)&&(v.kind!=='form'||num(v.duration,1,20)));
         arr('techniquePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,0,60));
         arr('injuries',v=>obj(v)&&slugId(v.id)&&str(v.label)&&v.label.length<=160&&num(v.severity,1,3)&&(v.recoverDay==null||num(v.recoverDay,1,100000)));
         arr('injuryRecovery',slugId);
+        arr('npcRoutines',v=>obj(v)&&safeId(v.npcId)&&slugId(v.id)&&['training','rest','cancel'].includes(v.kind)&&(v.kind==='cancel'||(num(v.days,1,30)&&(v.kind==='rest'||(str(v.discipline)&&v.discipline.length<=120&&num(v.dailyXp,1,60))))));
+        arr('npcTies',v=>obj(v)&&safeId(v.fromId)&&safeId(v.toId)&&['scene','offscreen'].includes(v.source)&&str(v.reason)&&v.reason.length<=240&&(v.label==null||(str(v.label)&&v.label.length<=120))&&obj(v.delta)&&Object.keys(v.delta).length>0&&Object.keys(v.delta).every(k=>['trust','respect','affection','rivalry','suspicion'].includes(k)&&num(v.delta[k],-15,15)));
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
         const socialKeys=['trust','respect','affection','rivalry','suspicion'];
         const combatKeys=['power','speed','technique','defense','perception'];
