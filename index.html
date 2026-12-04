@@ -3250,6 +3250,20 @@ alter table portraits disable row level security;`;
       return {
         isRemote: true,
         backendLabel: 'Google Drive',
+        async loadBundle(campaignId){
+          const cap=await callGas('ping');
+          if(cap.protocol===2&&cap.consistentLoad===true){
+            const d=await callGas('getBundle',{campaignId});
+            saveCampaign(d.campaign);
+            for(const n of d.npcs||[])saveNpc(campaignId,n);
+            for(const t of d.turns||[])saveTurn(campaignId,t);
+            for(const [k,v] of Object.entries(d.portraits||{}))portraitCache.set(k,v);
+            return d;
+          }
+          const campaign=await this.getCampaign(campaignId);if(!campaign)throw Error('Campaign not found.');
+          const [npcs,turns,portraits]=await Promise.all([this.listNpcs(campaignId),this.listTurns(campaignId),this.listPortraitsForWorld(campaign.state.world)]);
+          return {campaign,npcs,turns,portraits};
+        },
         async undoTurn(campaign, turn, expectedNpcs) {
           const cap=await callGas('ping');
           if(cap.protocol!==2||cap.atomicUndo!==true)throw Error('Safe undo requires the upgraded Drive backend. Existing data was not changed.');
@@ -5218,13 +5232,15 @@ alter table portraits disable row level security;`;
     }
 
     async function loadCampaign(campaignId) {
-      const camp = await App.db.getCampaign(campaignId);
-      if (!camp) throw new Error('Campaign not found.');
-      const [npcs, turns, portraits] = await Promise.all([
-        App.db.listNpcs(campaignId),
-        App.db.listTurns(campaignId),
-        App.db.listPortraitsForWorld(camp.state.world)
-      ]);
+      let camp,npcs,turns,portraits;
+      if(App.db.loadBundle){
+        const data=await App.db.loadBundle(campaignId);
+        ({campaign:camp,npcs,turns,portraits}=data);
+      }else{
+        camp=await App.db.getCampaign(campaignId);
+        if(!camp)throw Error('Campaign not found.');
+        [npcs,turns,portraits]=await Promise.all([App.db.listNpcs(campaignId),App.db.listTurns(campaignId),App.db.listPortraitsForWorld(camp.state.world)]);
+      }
       App.campaign = camp;
       App.npcs = npcs;
       App.turns = turns;

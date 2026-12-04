@@ -177,7 +177,16 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='getBundle'){
+    need(key(b.campaignId),'Invalid campaign ID');
+    const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
+    const npcs=vals(t.App_Characters).filter(x=>x.campaign_id===b.campaignId);
+    const turns=vals(t.App_Turns).filter(x=>x.campaign_id===b.campaignId).sort((a,b)=>a.turnNumber-b.turnNumber);
+    const portraits=Object.create(null),world=String(campaign.state.world||'').toLowerCase().trim();
+    for(const p of vals(t.App_Portraits))if(p.world===world)portraits[p.portrait_key]=p.data_url;
+    return out({ok:true,campaign,npcs,turns,portraits});
+  }
   if(b.action==='listCampaigns'||b.action==='getCampaign'){const {t}=readTables(ss,['App_Campaigns']);return out(b.action==='listCampaigns'?{ok:true,campaigns:vals(t.App_Campaigns)}:{ok:true,campaign:value(t.App_Campaigns,b.id)});}
   if(b.action==='listNpcs'||b.action==='listTurns'){const table=b.action==='listNpcs'?'App_Characters':'App_Turns';const {t}=readTables(ss,[table]);const rows=vals(t[table]).filter(x=>x.campaign_id===b.campaignId);return out(b.action==='listNpcs'?{ok:true,npcs:rows}:{ok:true,turns:rows.sort((a,b)=>a.turnNumber-b.turnNumber)});}
   if(b.action==='listPortraits'){const {t}=readTables(ss,['App_Portraits']);const portraits=Object.create(null);for(const x of vals(t.App_Portraits))if(x.world===b.world)portraits[x.portrait_key]=x.data_url;return out({ok:true,portraits});}

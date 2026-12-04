@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.7 — Consistent load and integrated regression
+- Added protocol-2 getBundle and browser adapter negotiation; a single locked read loads campaign, NPCs, turns and portraits coherently rather than four independent remote calls. Legacy loads retain original behavior.
+- 10 end-to-end tests ran the committed candidate's actual client and Apps Script request handler against in-memory simulated Google services: auth, opening, injected batch failure, exact retry, manual state edit, memory pins, prose edits, portraits, undo and scoped delete. Real Google API behavior, quota, CORS, mobile browser and AI responses remain unverified. No real campaign data used.
+- All 76 earlier regression cases passed together before this checkpoint; new integration suite passed. Browser/backend syntax checks passed.
+- No production deploy. Next integration gate is a disposable Apps Script spreadsheet deployment; this session has no direct Apps Script project/deployment connector. Remaining gameplay work includes richer autonomous world simulation, combat and universe rulebooks, UI overhaul and long-campaign live tests.
+
 ## Checkpoint 2.0.0-dev.6 — Staged manual edits and safer preferences
 - Staged Drive API now handles campaign edits, NPC memory pinning, latest chapter prose edits, validated image data URLs, and confirmed campaign deletion with snapshot comparisons and single-batch writes. Browser adapter caches loaded state for comparisons; legacy compatibility remains. Real backend and CORS tests still required.
 - Removed unsafe configured-HTML export and legacy seed-overwrite button from development UI. Preferences export uses a non-secret allowlist; API credentials still stored in browser settings until a separate secure gateway is implemented. Enabled user zoom for accessibility.
