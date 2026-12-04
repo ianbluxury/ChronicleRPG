@@ -1,0 +1,24 @@
+name: Chronicle development QA
+on:
+  push:
+    branches: ['development/chronicle-2.0']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Engine regression
+        run: for test in tests/*.cjs; do if [ "$test" != "tests/browser-smoke.cjs" ]; then node "$test" || exit 1; fi; done
+      - name: Install browser test tooling
+        run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium webkit
+      - name: Mobile browser smoke
+        run: node tests/browser-smoke.cjs

@@ -15,6 +15,10 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.19 — Browser QA harness
+- Added synthetic mobile-viewport Chromium/WebKit smoke harness for local-only fixture, journal, directory, relationship meters, history jump, rulebook, commit, reload and undo. No real AI, credentials, live saves or deployment; outgoing requests blocked in test.
+- CI workflow on development branch only, read-only contents permission, no artifacts or deployment. Execution must be verified from Actions logs before claiming browser success. Public repository CI logs contain synthetic data only.
+
 ## Checkpoint 2.0.0-dev.18 — Adventure journal and visual refinement
 - Added journal overview from actual campaign data, chapter jumps, navigation shortcuts, portrait-backed NPC directory, signed relationship meters, and distinct Bleach/Dragon Ball/Star Wars themes. Refined card surfaces, story width and input dock. Corrected party KO ribbon to distinguish unconscious from dead.
 - Six pure visual-data tests and script compilation passed. No actual browser rendering or visual inspection yet; this is not a verified premium visual overhaul. No public release or campaign modifications.
