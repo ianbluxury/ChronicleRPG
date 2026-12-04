@@ -118,6 +118,71 @@ function restoreCampaignSnapshot(snapshot,currentState){
   return JSON.parse(JSON.stringify({...snapshot.campaignState,chronicle:prior}));
 }
 
+
+function validRestoreId(v){return typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(v)&&!['constructor','prototype'].includes(v.toLowerCase());}
+function prepareCampaignRestore(input,newId){
+  const require=(v,m)=>{if(!v)throw Error(m);};
+  const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+  const copy=v=>JSON.parse(JSON.stringify(v));
+  require(validRestoreId(newId),'Invalid destination ID');
+  require(object(input)&&input.format==='chronicle-rpg-campaign'&&input.version===1,'Unsupported backup format');
+  const scan=(v,depth=0)=>{
+    require(depth<=60,'Backup nesting too deep');
+    if(v&&typeof v==='object')for(const k of Object.keys(v)){
+      require(!['__proto__','constructor','prototype'].includes(k),'Unsafe backup property');
+      scan(v[k],depth+1);
+    }
+  };scan(input);
+  const c=input.campaign,s=c?.state;
+  require(object(c)&&validRestoreId(c.id)&&c.id!==newId&&object(s)&&object(s.pc)&&object(s.time)&&typeof c.world==='string'&&c.world===s.world&&typeof s.pc.name==='string'&&s.pc.name.trim(),'Invalid campaign identity');
+  require(Number.isSafeInteger(s.turnCount)&&s.turnCount>=1&&Number.isSafeInteger(s.time.day)&&s.time.day>=1,'Invalid campaign timeline');
+  for(const [v,m] of [['hp','maxHp'],['stamina','maxStamina'],['energy','maxEnergy']])require(Number.isFinite(s.pc[v])&&Number.isFinite(s.pc[m])&&s.pc[m]>0&&s.pc[v]>=0&&s.pc[v]<=s.pc[m],'Invalid protagonist '+v);
+  require(Array.isArray(input.npcs)&&input.npcs.length<=3000&&Array.isArray(input.turns)&&input.turns.length>0&&input.turns.length<=10000,'Invalid backup lists');
+  const ids=new Set(),turnIds=new Set(),world=c.world.trim().toLowerCase().replace(/\s+/g,' ');
+  const cleanNpc=n=>{const x=copy(n);delete x.campaign_id;delete x.row_key;delete x.updated_at;return x;};
+  const npcs=input.npcs.map(n=>{
+    require(object(n)&&validRestoreId(n.id)&&!ids.has(n.id)&&typeof n.name==='string'&&n.name.trim()&&(!n.campaign_id||n.campaign_id===c.id),'Invalid or duplicate NPC');
+    ids.add(n.id);return cleanNpc(n);
+  });
+  const turns=input.turns.slice().sort((a,b)=>a.turnNumber-b.turnNumber).map((t,i,list)=>{
+    require(object(t)&&validRestoreId(t.id)&&!turnIds.has(t.id)&&Number.isSafeInteger(t.turnNumber)&&t.turnNumber>=1&&(i===0||t.turnNumber===list[i-1].turnNumber+1)&&typeof t.prose==='string'&&typeof t.playerInput==='string'&&['opening','do','say','story','continue'].includes(t.mode)&&(!t.campaign_id||t.campaign_id===c.id),'Invalid or discontinuous chapter history');
+    turnIds.add(t.id);
+    const x=copy(t);x.id=newId+'-t'+t.turnNumber;delete x.campaign_id;delete x.protocolFingerprint;delete x.updated_at;
+    if(x.snapshot){
+      const prior=restoreCampaignSnapshot(x.snapshot,s);
+      require(prior.turnCount===t.turnNumber-1&&prior.world===s.world&&object(x.snapshot.touchedNpcs),'Invalid rollback snapshot');
+      for(const [id,n] of Object.entries(x.snapshot.touchedNpcs)){require(validRestoreId(id)&&(n===null||(object(n)&&n.id===id)),'Invalid NPC rollback');if(n)x.snapshot.touchedNpcs[id]=cleanNpc(n);}
+      x.snapshot=compactCampaignSnapshot(x.snapshot);
+    }
+    return x;
+  });
+  require(turns[turns.length-1].turnNumber===s.turnCount,'Latest chapter does not match saved turn count');
+  const portraits=Object.create(null);
+  for(const [k,v] of Object.entries(input.portraits||{})){
+    require(k.startsWith(world+'::')&&k.length<=300&&typeof v==='string'&&v.length<=1000000&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v),'Invalid portrait in backup');
+    portraits[k]=v;
+  }
+  const campaign={id:newId,world:c.world,title:String(c.title||s.pc.name)+' (Restored)',state:copy(s)};
+  return {campaign,npcs,turns,portraits};
+}
+
+
+function planRestore(t,body,now){
+  const pack=prepareCampaignRestore(body.backup,body.newId),id=pack.campaign.id;
+  need(!t.App_Campaigns.has(id),'Destination campaign already exists');
+  const writes=[];
+  const put=(table,k,v)=>{need(!t[table].has(k),'Destination record already exists');writes.push({table,index:null,data:cells(k,v,now)});};
+  put('App_Campaigns',id,pack.campaign);
+  for(const n of pack.npcs)put('App_Characters',id+'::'+n.id,{...n,campaign_id:id,row_key:id+'::'+n.id});
+  for(const x of pack.turns)put('App_Turns',x.id,{...x,campaign_id:id});
+  let skippedPortraits=0;
+  for(const [k,v] of Object.entries(pack.portraits)){
+    if(t.App_Portraits.has(k)){skippedPortraits++;continue;}
+    put('App_Portraits',k,{portrait_key:k,world:k.split('::')[0],character_name:k.slice(k.indexOf('::')+2),data_url:v});
+  }
+  return {writes,campaign:pack.campaign,skippedPortraits};
+}
+
 function planCommit(t,b,now,fp){
   const r=b.row,n=b.npcs,u=b.turn;
   need(obj(r)&&key(r.id)&&obj(r.state)&&obj(r.state.pc)&&obj(r.state.time),'Invalid campaign');
@@ -222,7 +287,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
@@ -235,6 +300,7 @@ function doPost(e){let lock=null,locked=false;try{
   if(b.action==='listCampaigns'||b.action==='getCampaign'){const {t}=readTables(ss,['App_Campaigns']);return out(b.action==='listCampaigns'?{ok:true,campaigns:vals(t.App_Campaigns)}:{ok:true,campaign:value(t.App_Campaigns,b.id)});}
   if(b.action==='listNpcs'||b.action==='listTurns'){const table=b.action==='listNpcs'?'App_Characters':'App_Turns';const {t}=readTables(ss,[table]);const rows=vals(t[table]).filter(x=>x.campaign_id===b.campaignId);return out(b.action==='listNpcs'?{ok:true,npcs:rows}:{ok:true,turns:rows.sort((a,b)=>a.turnNumber-b.turnNumber)});}
   if(b.action==='listPortraits'){const {t}=readTables(ss,['App_Portraits']);const portraits=Object.create(null);for(const x of vals(t.App_Portraits))if(x.world===b.world)portraits[x.portrait_key]=x.data_url;return out({ok:true,portraits});}
+  if(b.action==='restoreCopy'){const {t,ids}=readTables(ss,TABLES);const p=planRestore(t,b,new Date().toISOString());Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,campaign:p.campaign,skippedPortraits:p.skippedPortraits});}
   if(b.action==='commitTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planCommit(t,b,new Date().toISOString(),digest(b));if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber});}
   if(b.action==='undoTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planUndo(t,b,new Date().toISOString());if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,campaign:p.row});}
   if(['editCampaign','editNpcs','editChapter','setPortrait','deleteCampaign'].includes(b.action)){

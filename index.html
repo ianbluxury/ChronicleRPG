@@ -1606,6 +1606,7 @@
         <h1 class="home-title">CHRONICLE</h1>
         <p class="home-subtitle">Persistent multi-anime story RPG with living NPC memories, hidden agendas, and zero amnesia.</p>
         <button class="home-new-btn" id="homeNewGameBtn">+ Start New Adventure</button>
+        <button class="action-pill-btn" id="homeRestoreBtn" style="min-height:44px;margin-top:10px">Restore campaign backup</button>
       </div>
       <div class="home-section-head">
         <span>Saved Campaigns</span>
@@ -2160,6 +2161,54 @@
         return {format:'chronicle-rpg-campaign',version:1,exportedAt:new Date().toISOString(),campaign,npcs:Array.isArray(npcs)?npcs:[],turns:Array.isArray(turns)?turns:[],portraits:portraits||{}};
       }
 
+      
+      function validRestoreId(v){return typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(v)&&!['constructor','prototype'].includes(v.toLowerCase());}
+      function prepareCampaignRestore(input,newId){
+        const require=(v,m)=>{if(!v)throw Error(m);};
+        const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+        const copy=v=>JSON.parse(JSON.stringify(v));
+        require(validRestoreId(newId),'Invalid destination ID');
+        require(object(input)&&input.format==='chronicle-rpg-campaign'&&input.version===1,'Unsupported backup format');
+        const scan=(v,depth=0)=>{
+          require(depth<=60,'Backup nesting too deep');
+          if(v&&typeof v==='object')for(const k of Object.keys(v)){
+            require(!['__proto__','constructor','prototype'].includes(k),'Unsafe backup property');
+            scan(v[k],depth+1);
+          }
+        };scan(input);
+        const c=input.campaign,s=c?.state;
+        require(object(c)&&validRestoreId(c.id)&&c.id!==newId&&object(s)&&object(s.pc)&&object(s.time)&&typeof c.world==='string'&&c.world===s.world&&typeof s.pc.name==='string'&&s.pc.name.trim(),'Invalid campaign identity');
+        require(Number.isSafeInteger(s.turnCount)&&s.turnCount>=1&&Number.isSafeInteger(s.time.day)&&s.time.day>=1,'Invalid campaign timeline');
+        for(const [v,m] of [['hp','maxHp'],['stamina','maxStamina'],['energy','maxEnergy']])require(Number.isFinite(s.pc[v])&&Number.isFinite(s.pc[m])&&s.pc[m]>0&&s.pc[v]>=0&&s.pc[v]<=s.pc[m],'Invalid protagonist '+v);
+        require(Array.isArray(input.npcs)&&input.npcs.length<=3000&&Array.isArray(input.turns)&&input.turns.length>0&&input.turns.length<=10000,'Invalid backup lists');
+        const ids=new Set(),turnIds=new Set(),world=c.world.trim().toLowerCase().replace(/\s+/g,' ');
+        const cleanNpc=n=>{const x=copy(n);delete x.campaign_id;delete x.row_key;delete x.updated_at;return x;};
+        const npcs=input.npcs.map(n=>{
+          require(object(n)&&validRestoreId(n.id)&&!ids.has(n.id)&&typeof n.name==='string'&&n.name.trim()&&(!n.campaign_id||n.campaign_id===c.id),'Invalid or duplicate NPC');
+          ids.add(n.id);return cleanNpc(n);
+        });
+        const turns=input.turns.slice().sort((a,b)=>a.turnNumber-b.turnNumber).map((t,i,list)=>{
+          require(object(t)&&validRestoreId(t.id)&&!turnIds.has(t.id)&&Number.isSafeInteger(t.turnNumber)&&t.turnNumber>=1&&(i===0||t.turnNumber===list[i-1].turnNumber+1)&&typeof t.prose==='string'&&typeof t.playerInput==='string'&&['opening','do','say','story','continue'].includes(t.mode)&&(!t.campaign_id||t.campaign_id===c.id),'Invalid or discontinuous chapter history');
+          turnIds.add(t.id);
+          const x=copy(t);x.id=newId+'-t'+t.turnNumber;delete x.campaign_id;delete x.protocolFingerprint;delete x.updated_at;
+          if(x.snapshot){
+            const prior=restoreCampaignSnapshot(x.snapshot,s);
+            require(prior.turnCount===t.turnNumber-1&&prior.world===s.world&&object(x.snapshot.touchedNpcs),'Invalid rollback snapshot');
+            for(const [id,n] of Object.entries(x.snapshot.touchedNpcs)){require(validRestoreId(id)&&(n===null||(object(n)&&n.id===id)),'Invalid NPC rollback');if(n)x.snapshot.touchedNpcs[id]=cleanNpc(n);}
+            x.snapshot=compactCampaignSnapshot(x.snapshot);
+          }
+          return x;
+        });
+        require(turns[turns.length-1].turnNumber===s.turnCount,'Latest chapter does not match saved turn count');
+        const portraits=Object.create(null);
+        for(const [k,v] of Object.entries(input.portraits||{})){
+          require(k.startsWith(world+'::')&&k.length<=300&&typeof v==='string'&&v.length<=1000000&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v),'Invalid portrait in backup');
+          portraits[k]=v;
+        }
+        const campaign={id:newId,world:c.world,title:String(c.title||s.pc.name)+' (Restored)',state:copy(s)};
+        return {campaign,npcs,turns,portraits};
+      }
+      
       function matchLorebookEntries(lorebook, textToScan) {
         const entries = Array.isArray(lorebook) ? lorebook : [];
         const hay = String(textToScan || '').toLowerCase();
@@ -3355,6 +3404,7 @@
         recallEpisodes,
         archiveSearch,
         campaignBackup,
+        prepareCampaignRestore,
         matchLorebookEntries,
         extractAtMentions,
         applyTurnPatch,
@@ -3736,6 +3786,11 @@ alter table portraits disable row level security;`;
       return {
         isRemote: true,
         backendLabel: 'Google Drive',
+        async restoreCopy(backup,newId){
+          const cap=await callGas('ping');if(cap.protocol!==2||cap.restoreCopy!==true)throw Error('Restore requires upgraded Drive protocol. Nothing was changed.');
+          if(JSON.stringify({action:'restoreCopy',secret,backup,newId}).length>1900000)throw Error('Backup exceeds the atomic cloud request limit. Keep the file; use a smaller test backup or local mode.');
+          const result=await callGas('restoreCopy',{backup,newId});saveCampaign(result.campaign);return result;
+        },
         async loadBundle(campaignId){
           const cap=await callGas('ping');
           if(cap.protocol===2&&cap.consistentLoad===true){
@@ -4021,8 +4076,22 @@ alter table portraits disable row level security;`;
         if(!Object.prototype.hasOwnProperty.call(expectedNpcs,id)||!same(map.get(id)||null,expectedNpcs[id]))throw Error('NPC changed; reload');
         if(prior===null)map.delete(id);else map.set(id,prior);
       }
-      store.campaigns[cid]={...camp,state:snap.campaignState,lastUndoId:tid,updated_at:new Date().toISOString()};
+      const restored=snap.chronicleRef?RPGEngine.restoreCampaignSnapshot(snap,camp.state):snap.campaignState;
+      store.campaigns[cid]={...camp,state:restored,lastUndoId:tid,updated_at:new Date().toISOString()};
       store.characters[cid]=Array.from(map.values());store.turns[cid]=list.slice(0,-1);return true;
+    }
+
+
+    function applyLocalRestore(store,pack){
+      const id=pack.campaign.id;
+      if(Object.prototype.hasOwnProperty.call(store.campaigns,id)||Object.prototype.hasOwnProperty.call(store.characters,id)||Object.prototype.hasOwnProperty.call(store.turns,id))throw Error('Destination already exists');
+      let skippedPortraits=0;
+      const portraits={...(store.portraits||{})};
+      for(const [k,v] of Object.entries(pack.portraits)){
+        if(Object.prototype.hasOwnProperty.call(portraits,k)){skippedPortraits++;continue;}portraits[k]=v;
+      }
+      store.campaigns[id]=pack.campaign;store.characters[id]=pack.npcs;store.turns[id]=pack.turns;store.portraits=portraits;
+      return {campaign:pack.campaign,skippedPortraits};
     }
 
     function createLocalPreviewStore() {
@@ -4043,6 +4112,7 @@ alter table portraits disable row level security;`;
       return {
         isRemote: false,
         backendLabel: 'Local Preview',
+        async restoreCopy(backup,newId){const pack=RPGEngine.prepareCampaignRestore(backup,newId),s=readStore();const result=applyLocalRestore(s,pack);writeStore(s);return result;},
         async undoTurn(campaign, turn, expectedNpcs) {
           const s=readStore();if(applyLocalUndo(s,campaign.id,turn.id,campaign.state,expectedNpcs))writeStore(s);
         },
@@ -4668,7 +4738,7 @@ alter table portraits disable row level security;`;
     }
 
     function renderAvatarInner(name, dataUrl) {
-      if (dataUrl) return `<img src="${dataUrl}" alt="${escapeHtml(name)}" />`;
+      if (typeof dataUrl==='string'&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) return `<img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(name)}" />`;
       return `<div class="initials-avatar" style="background:${initialsColor(name)}">${escapeHtml(getInitials(name))}</div>`;
     }
 
@@ -5458,6 +5528,7 @@ alter table portraits disable row level security;`;
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
             <span>Search Story &amp; NPC Memories</span><span style="color:var(--gold)">&rsaquo;</span>
           </button>
+          <button class="menu-btn" data-menu-action="restore-copy"><span>Restore backup as new campaign</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="backup-json" ${!App.campaign ? 'disabled' : ''}>
             <span>Download Campaign Backup (.json)</span><span style="color:var(--text-secondary)">&darr;</span>
           </button>
@@ -6496,6 +6567,42 @@ alter table portraits disable row level security;`;
           ${h.kind==='chapter'? `<button class="action-pill-btn" data-archive-turn="${escapeHtml(h.id||'')}">Open chapter</button>` : `<button class="action-pill-btn" data-open-npc-modal="${escapeHtml(h.id)}">Open character</button>`}
         </div>`).join(''):'<div class="field-hint">No matching entries.</div>';
     }
+
+    function openRestoreModal(){
+      if(App.isStreaming||App.isSaving||App.pendingUnsavedTurn){showToast('Finish the current turn first.','error');return;}
+      if(!App.db?.restoreCopy){showToast('Restore is not supported by this backend.','error');return;}
+      openModal('Restore as a new campaign',`
+        <div class="field-hint">The original campaign will not be overwritten. Existing shared portraits are kept. Use a trusted Chronicle JSON backup; no settings or credentials are imported.</div>
+        <label class="field-label" for="restoreFile">Choose backup (.json)</label>
+        <input id="restoreFile" type="file" class="text-input" accept=".json,application/json">
+        <div id="restorePreview" aria-live="polite"></div>
+        <button class="action-pill-btn primary" id="restoreConfirm" disabled>Restore copy</button>
+      `);
+      let candidate=null,newId=null;
+      $('restoreFile').addEventListener('change',async()=>{
+        candidate=null;const btn=$('restoreConfirm'),preview=$('restorePreview');btn.disabled=true;
+        const file=$('restoreFile').files[0];if(!file)return;
+        try{
+          if(file.size>20000000)throw Error('Backup exceeds 20 MB import limit.');
+          const parsed=JSON.parse(await file.text());newId='restored-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);
+          const pack=RPGEngine.prepareCampaignRestore(parsed,newId);
+          if(btn!==$('restoreConfirm'))return;
+          candidate=parsed;preview.textContent=pack.campaign.title+' · '+pack.turns.length+' chapters · '+pack.npcs.length+' characters';btn.disabled=false;
+        }catch(err){preview.textContent=err.message;}
+      });
+      $('restoreConfirm').addEventListener('click',async()=>{
+        if(!candidate||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
+        const btn=$('restoreConfirm');btn.disabled=true;App.isSaving=true;updateInputState();
+        let saved=false;
+        try{
+          const result=await App.db.restoreCopy(candidate,newId);saved=true;
+          App.campaigns=await App.db.listCampaigns();await loadCampaign(result.campaign.id);closeModal();
+          showToast('Restored copy created. '+result.skippedPortraits+' existing portraits kept.','success');
+        }catch(err){showToast((saved?'Copy saved but could not load. Check campaign list: ':'Restore not confirmed; check campaign list before retrying: ')+err.message,'error');}
+        finally{App.isSaving=false;updateInputState();}
+      });
+    }
+
     function exportCampaignBackup() {
       if(!App.campaign || App.isSaving || App.isStreaming || App.pendingUnsavedTurn) {showToast('Finish the current turn before exporting.','error');return;}
       const backup=RPGEngine.campaignBackup(App.campaign,App.npcs,App.turns,App.portraits);
@@ -6631,6 +6738,7 @@ alter table portraits disable row level security;`;
     });
 
     $('homeNewGameBtn').addEventListener('click', openNewCampaignModal);
+    $('homeRestoreBtn').addEventListener('click',openRestoreModal);
     $('homeSettingsBtn').addEventListener('click', openSettingsModal);
     $('homeSyncBtn').addEventListener('click', async () => {
       showToast('Syncing campaigns from ' + (App.db ? App.db.backendLabel : 'database') + '...', 'info');
@@ -6875,6 +6983,7 @@ alter table portraits disable row level security;`;
         else if (a === 'archive-search') openArchiveSearch();
         else if (a === 'character-directory') openCharacterDirectory();
         else if (a === 'tactical') openTacticalModal();
+        else if (a === 'restore-copy') openRestoreModal();
         else if (a === 'backup-json') { closeModal(); exportCampaignBackup(); }
         return;
       }
