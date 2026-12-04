@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.5 — Storage and rollback
+- Staged Drive protocol now splits large JSON rows across up to 23 cells (D:Z) with a manifest and integrity length check; legacy small rows readable, legacy backends cannot read chunk manifests. 26-column sheet required. Guarded ~1M-character row ceiling remains.
+- Atomic undo on new Drive protocol and local mode restores campaign and touched NPC checkpoints, removes the last chapter in one batch/local write, checks stale campaign/NPC state and recognizes duplicate retries. Legacy Drive and Supabase undo are blocked rather than perform unsafe partial writes in this candidate.
+- Added explicit absolute due-day input for manually created world clocks. 11 storage/undo tests passed, browser/backend syntax passed. Existing protocol oversize fixture adjusted to new limit; full suite rerun pending.
+- No cloud deployment or migration. Staged backend still lacks direct mutation endpoints/mirrors and real Apps Script/Safari tests.
+
 ## Checkpoint 2.0.0-dev.4 — World and mechanics foundation
 - Fixed automatic false scene presence: explicit end-of-scene roster, no name-based joining, off-screen updates do not imply presence, and broadcast memories require explicit witnesses who were in the prior or current scene. No backfill of historical false memories.
 - Relationship changes are recorded in committed turn events and displayed in NPC relationship history. Scheduled world clocks use absolute dueDay and campaign time, signal due once, and await narrative resolution. Legacy quests without due dates retain behavior.

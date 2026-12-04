@@ -39,9 +39,42 @@ function key(v){return typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.
 function stable(v){if(Array.isArray(v))return '['+v.map(stable).join(',')+']';if(obj(v))return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';return JSON.stringify(v);}
 function cleanNpc(n){if(!n)return null;const c={...n};delete c.campaign_id;delete c.row_key;delete c.updated_at;return c;}
 function auth(secret,body){return typeof secret==='string'&&secret.length>=32&&typeof body.secret==='string'&&secret===body.secret;}
-function rowMap(values){need(values.length&&values[0].join('|')==='key|json|updated_at','Invalid header');const m=new Map();for(let i=1;i<values.length;i++){const k=String(values[i][0]||''),raw=values[i][1];if(!k&&!raw)continue;need(k&&typeof raw==='string'&&!m.has(k),'Invalid/duplicate row');const v=JSON.parse(raw);need(obj(v),'Invalid stored row');m.set(k,{index:i,value:v});}return m;}
+// Each row stays addressable by the original key. Large payloads are split into
+// D:Z; B stores a manifest. This format requires the staging backend to read it.
+const CHUNK_SIZE=45000, CHUNK_COUNT=23, STORAGE_WIDTH=26;
+function rowMap(values){
+  need(values.length&&values[0].slice(0,3).join('|')==='key|json|updated_at','Invalid header');
+  const m=new Map();
+  for(let i=1;i<values.length;i++){
+    const row=values[i],k=String(row[0]||''),raw=row[1];if(!k&&!raw)continue;
+    need(k&&typeof raw==='string'&&!m.has(k),'Invalid/duplicate row');
+    let v=JSON.parse(raw);
+    if(obj(v)&&v.__chronicleChunks===1){
+      need(Number.isSafeInteger(v.count)&&v.count>=1&&v.count<=CHUNK_COUNT&&Number.isSafeInteger(v.length),'Invalid chunk manifest');
+      const chunks=row.slice(3,3+v.count);
+      need(chunks.length===v.count&&chunks.every(x=>typeof x==='string'&&x.length>0&&x.length<=CHUNK_SIZE),'Missing storage chunk');
+      const json=chunks.join('');need(json.length===v.length,'Chunk length mismatch');v=JSON.parse(json);
+    }
+    need(obj(v),'Invalid stored row');m.set(k,{index:i,value:v});
+  }return m;
+}
 function value(m,k){return m.get(k)?.value||null;}
-function cells(k,v,now){const json=JSON.stringify({...v,updated_at:now});need(json.length<=49000,'Cell limit reached; archive migration required');return {values:[k,json,now].map(s=>({userEnteredValue:{stringValue:s}}))};}
+function cells(k,v,now){
+  const json=JSON.stringify({...v,updated_at:now});
+  let fields=[k,json,now];
+  if(json.length>CHUNK_SIZE){
+    const chunks=[];for(let i=0;i<json.length;){
+      let end=Math.min(i+CHUNK_SIZE,json.length);
+      if(end<json.length&&/[\uD800-\uDBFF]/.test(json.charAt(end-1)))end--;
+      chunks.push(json.slice(i,end));i=end;
+    }
+    need(chunks.length<=CHUNK_COUNT,'Storage row limit reached; archive migration required');
+    fields=[k,JSON.stringify({__chronicleChunks:1,count:chunks.length,length:json.length}),now,...chunks];
+  }
+  while(fields.length<STORAGE_WIDTH)fields.push('');
+  return {values:fields.map(s=>s===''?{}:{userEnteredValue:{stringValue:s}})};
+}
+function emptyCells(){return {values:Array.from({length:STORAGE_WIDTH},()=>({}))};}
 function planCommit(t,b,now,fp){
   const r=b.row,n=b.npcs,u=b.turn;
   need(obj(r)&&key(r.id)&&obj(r.state)&&obj(r.state.pc)&&obj(r.state.time),'Invalid campaign');
@@ -68,8 +101,35 @@ function planCommit(t,b,now,fp){
   put('App_Campaigns',r.id,r);for(const x of n)put('App_Characters',r.id+'::'+x.id,{...x,campaign_id:r.id,row_key:r.id+'::'+x.id});
   put('App_Turns',u.id,{...u,campaign_id:r.id,protocolFingerprint:fp});return {duplicate:false,writes};
 }
+function planUndo(t,b,now){
+  const cid=b.campaignId,tid=b.turnId;
+  need(key(cid)&&key(tid)&&obj(b.expectedState),'Invalid undo request');
+  const camp=value(t.App_Campaigns,cid);need(camp,'Campaign not found');
+  const target=value(t.App_Turns,tid);
+  if(!target){
+    need(camp.lastUndoId===tid&&camp.state.turnCount===b.expectedState.turnCount-1,'Turn not found; reload');
+    return {duplicate:true,writes:[],row:camp};
+  }
+  need(target.campaign_id===cid&&target.turnNumber===camp.state.turnCount,'Only the latest committed turn may be undone');
+  need(stable(camp.state)===stable(b.expectedState),'Campaign changed; reload');
+  const snapshot=target.snapshot;
+  need(obj(snapshot)&&obj(snapshot.campaignState)&&obj(snapshot.touchedNpcs)&&snapshot.campaignState.turnCount===target.turnNumber-1,'No usable undo checkpoint');
+  const expected=b.expectedNpcs;
+  need(obj(expected)&&Object.keys(snapshot.touchedNpcs).length===Object.keys(expected).length,'NPC undo snapshot mismatch');
+  const writes=[];
+  const put=(table,k,v)=>writes.push({table,index:t[table].get(k)?.index??null,data:cells(k,v,now)});
+  const clear=(table,k)=>{const row=t[table].get(k);if(row)writes.push({table,index:row.index,data:emptyCells()});};
+  for(const [npcId,before] of Object.entries(snapshot.touchedNpcs)){
+    need(key(npcId)&&Object.prototype.hasOwnProperty.call(expected,npcId),'Invalid NPC undo id');
+    const k=cid+'::'+npcId;need(stable(cleanNpc(value(t.App_Characters,k)))===stable(cleanNpc(expected[npcId])),'NPC changed; reload');
+    if(before===null)clear('App_Characters',k);
+    else {need(before.id===npcId,'Invalid NPC snapshot');put('App_Characters',k,{...before,campaign_id:cid,row_key:k});}
+  }
+  const row={...camp,state:snapshot.campaignState,lastUndoId:tid};put('App_Campaigns',cid,row);clear('App_Turns',tid);
+  return {duplicate:false,writes,row};
+}
 function batchRequests(p,ids){const q=[],adds=new Map();for(const w of p.writes){need(Number.isInteger(ids[w.table]),'Missing sheet');if(w.index===null){if(!adds.has(w.table))adds.set(w.table,[]);adds.get(w.table).push(w.data);}else q.push({updateCells:{start:{sheetId:ids[w.table],rowIndex:w.index,columnIndex:0},rows:[w.data],fields:'userEnteredValue'}});}for(const [table,rows] of adds)q.push({appendCells:{sheetId:ids[table],rows,fields:'userEnteredValue'}});return q;}
-function readTables(ss,names){const t={},ids={};for(const name of names){const s=ss.getSheetByName(name);need(s&&s.getLastRow()>=1,'Missing table '+name);t[name]=rowMap(s.getRange(1,1,s.getLastRow(),3).getValues());ids[name]=s.getSheetId();}return {t,ids};}
+function readTables(ss,names){const t={},ids={};for(const name of names){const s=ss.getSheetByName(name);need(s&&s.getLastRow()>=1,'Missing table '+name);t[name]=rowMap(s.getRange(1,1,s.getLastRow(),STORAGE_WIDTH).getValues());ids[name]=s.getSheetId();}return {t,ids};}
 function digest(b){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,stable({row:b.row,npcs:b.npcs,turn:b.turn}),Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,'0')).join('');}
 function out(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}
 function doGet(){return out({ok:false,error:'Use authenticated POST'});}
@@ -78,10 +138,11 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='listCampaigns'||b.action==='getCampaign'){const {t}=readTables(ss,['App_Campaigns']);return out(b.action==='listCampaigns'?{ok:true,campaigns:vals(t.App_Campaigns)}:{ok:true,campaign:value(t.App_Campaigns,b.id)});}
   if(b.action==='listNpcs'||b.action==='listTurns'){const table=b.action==='listNpcs'?'App_Characters':'App_Turns';const {t}=readTables(ss,[table]);const rows=vals(t[table]).filter(x=>x.campaign_id===b.campaignId);return out(b.action==='listNpcs'?{ok:true,npcs:rows}:{ok:true,turns:rows.sort((a,b)=>a.turnNumber-b.turnNumber)});}
   if(b.action==='listPortraits'){const {t}=readTables(ss,['App_Portraits']);const portraits=Object.create(null);for(const x of vals(t.App_Portraits))if(x.world===b.world)portraits[x.portrait_key]=x.data_url;return out({ok:true,portraits});}
   if(b.action==='commitTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planCommit(t,b,new Date().toISOString(),digest(b));if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber});}
+  if(b.action==='undoTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planUndo(t,b,new Date().toISOString());if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,campaign:p.row});}
   return out({ok:false,error:'Unsupported staging operation: '+String(b.action||'')});
 }catch(e){return out({ok:false,error:String(e.message||e)});}finally{if(locked)lock.releaseLock();}}

@@ -3239,6 +3239,11 @@ alter table portraits disable row level security;`;
       return {
         isRemote: true,
         backendLabel: 'Google Drive',
+        async undoTurn(campaign, turn, expectedNpcs) {
+          const cap=await callGas('ping');
+          if(cap.protocol!==2||cap.atomicUndo!==true)throw Error('Safe undo requires the upgraded Drive backend. Existing data was not changed.');
+          await callGas('undoTurn',{campaignId:campaign.id,turnId:turn.id,expectedState:campaign.state,expectedNpcs});
+        },
         async commitTurn(row, npcs, turn) {
           const capabilities = await callGas('ping');
           if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
@@ -3475,6 +3480,23 @@ alter table portraits disable row level security;`;
       return true;
     }
 
+    function applyLocalUndo(store,cid,tid,expectedState,expectedNpcs) {
+      const camp=store.campaigns[cid],list=store.turns[cid]||[],target=list[list.length-1];
+      const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+      if(camp?.lastUndoId===tid&&!list.some(t=>t.id===tid)&&camp.state.turnCount===expectedState.turnCount-1)return false;
+      if(!camp||!target||target.id!==tid||!same(camp.state,expectedState)||target.turnNumber!==camp.state.turnCount)throw Error('Campaign changed; reload');
+      const snap=target.snapshot;
+      if(!snap||!snap.campaignState||snap.campaignState.turnCount!==target.turnNumber-1)throw Error('No undo checkpoint');
+      const map=new Map((store.characters[cid]||[]).map(n=>[n.id,n]));
+      const touched=snap.touchedNpcs||{};
+      for(const [id,prior] of Object.entries(touched)){
+        if(!Object.prototype.hasOwnProperty.call(expectedNpcs,id)||!same(map.get(id)||null,expectedNpcs[id]))throw Error('NPC changed; reload');
+        if(prior===null)map.delete(id);else map.set(id,prior);
+      }
+      store.campaigns[cid]={...camp,state:snap.campaignState,lastUndoId:tid,updated_at:new Date().toISOString()};
+      store.characters[cid]=Array.from(map.values());store.turns[cid]=list.slice(0,-1);return true;
+    }
+
     function createLocalPreviewStore() {
       function readStore() {
         const raw = safeStorageGet(PREVIEW_STORE_KEY);
@@ -3493,6 +3515,9 @@ alter table portraits disable row level security;`;
       return {
         isRemote: false,
         backendLabel: 'Local Preview',
+        async undoTurn(campaign, turn, expectedNpcs) {
+          const s=readStore();if(applyLocalUndo(s,campaign.id,turn.id,campaign.state,expectedNpcs))writeStore(s);
+        },
         async commitTurn(row, npcs, turn) {
           const s = readStore();
           if (applyLocalTurn(s, row, npcs, turn)) writeStore(s);
@@ -5336,6 +5361,11 @@ alter table portraits disable row level security;`;
           <input class="text-input" id="wqProgress" placeholder="e.g., 3 days left / Stage 1 of 4" />
         </div>
         <div class="field-group">
+          <label class="field-label" for="wqDueDay">Due day (optional, world clock only)</label>
+          <input class="text-input" id="wqDueDay" type="number" min="1" max="100000" placeholder="Absolute campaign day" />
+          <div class="field-hint">Current day: ${escapeHtml(String(App.campaign?.state?.time?.day||1))}</div>
+        </div>
+        <div class="field-group">
           <label class="field-label" for="wqNote">Details</label>
           <textarea class="text-area" id="wqNote" placeholder="What happens as this advances?"></textarea>
         </div>
@@ -5529,6 +5559,8 @@ alter table portraits disable row level security;`;
         return false;
       }
 
+      App.isSaving=true;
+      updateInputState();
       try {
         const prevState = RPGEngine.deepClone(lastTurn.snapshot.campaignState);
         const touched = lastTurn.snapshot.touchedNpcs || {};
@@ -5547,10 +5579,10 @@ alter table portraits disable row level security;`;
         }
 
         const updatedCampaign = Object.assign({}, App.campaign, { state: prevState });
-        await App.db.upsertCampaign(updatedCampaign);
-        if (toRestore.length) await App.db.upsertNpcs(App.campaign.id, toRestore);
-        for (const id of toDelete) await App.db.deleteNpc(App.campaign.id, id);
-        await App.db.deleteTurn(lastTurn.id);
+        if (!App.db.undoTurn) throw Error('Safe atomic undo is not available for this backend.');
+        const expectedNpcs=Object.create(null);
+        for(const id of Object.keys(touched)) expectedNpcs[id]=App.npcs.find(n=>n.id===id)||null;
+        await App.db.undoTurn(App.campaign,lastTurn,expectedNpcs);
 
         App.campaign = updatedCampaign;
         App.npcs = Array.from(npcMap.values());
@@ -5561,7 +5593,7 @@ alter table portraits disable row level security;`;
       } catch (err) {
         showToast('Undo failed: ' + err.message, 'error');
         return false;
-      }
+      } finally { App.isSaving=false; updateInputState(); }
     }
 
     async function retryLastTurn() {
@@ -6406,7 +6438,8 @@ alter table portraits disable row level security;`;
           title,
           status: 'active',
           progress: $('wqProgress').value.trim() || 'Active',
-          note: $('wqNote').value.trim()
+          note: $('wqNote').value.trim(),
+          ...($('wqType').value==='clock'&&Number.isSafeInteger(Number($('wqDueDay').value))&&Number($('wqDueDay').value)>0&&Number($('wqDueDay').value)<=100000?{dueDay:Number($('wqDueDay').value)}:{})
         });
         try {
           const updated = Object.assign({}, App.campaign, { state: nextState });
