@@ -1777,6 +1777,68 @@
         }
       };
 
+
+      // These are game-design tracks, not a claim of exhaustive canonical rules.
+      const UNIVERSE_TRACKS={
+        'one-piece':[['observation','Observation Haki'],['armament','Armament Haki'],['conqueror','Conqueror’s Haki'],['fruit','Devil Fruit control'],['sword','Swordsmanship']],
+        'hunter-x-hunter':[['ten','Ten'],['zetsu','Zetsu'],['ren','Ren'],['hatsu','Hatsu'],['advanced-nen','Advanced Nen']],
+        'naruto':[['chakra-control','Chakra control'],['taijutsu','Taijutsu'],['ninjutsu','Ninjutsu'],['genjutsu','Genjutsu'],['nature','Nature transformation'],['special','Inherited / special techniques']],
+        'fairy-tail':[['magic-control','Magic control'],['primary-magic','Primary magic'],['advanced-magic','Advanced magic'],['guild','Guild experience']],
+        'bleach':[['reiryoku','Spiritual power control'],['zanjutsu','Zanjutsu'],['hoho','Hohō'],['kido','Kidō'],['zanpakuto','Zanpakutō bond']],
+        'dragon-ball':[['ki-control','Ki control'],['martial-arts','Martial arts'],['ki-techniques','Ki techniques'],['forms','Transformation control']],
+        'star-wars':[['force-control','Force control'],['lightsaber','Lightsaber technique'],['discipline','Force discipline'],['special','Specialized Force techniques']],
+        'custom':[['foundation','Core power control'],['combat','Combat discipline'],['special','Specialized abilities']]
+      };
+      const TRACK_STAGES=['Foundation','Practiced','Proficient','Advanced','Mastered'];
+      function trackDefinitions(state){return UNIVERSE_TRACKS[state.preset]||UNIVERSE_TRACKS.custom;}
+      function applyUniverseProgress(state,patch,turn,events){
+        const defs=new Map(trackDefinitions(state)),pc=state.pc,day=state.time.day;
+        for(const u of patch.universePractice||[]){
+          if(!defs.has(u.id))continue;
+          // A track records training, never grants eligibility, bloodline, rank or a new power.
+          const list=pc.universeProgress||(pc.universeProgress=[]);
+          let t=list.find(x=>x.id===u.id);
+          if(!t){t={id:u.id,name:defs.get(u.id),stage:0,xp:0};list.push(t);}
+          const used=t.lastDay===day?t.dailyXp||0:0,gain=Math.min(u.xp,Math.max(0,100-used));
+          if(gain<=0)continue;
+          t.lastDay=day;t.dailyXp=used+gain;t.xp+=gain;t.lastEvidence=u.evidence;
+          const before=t.stage;
+          // Explicit milestone evidence and sufficient practice required for each stage.
+          const need=100*(t.stage+1);
+          if(t.stage<4&&t.xp>=need&&u.milestone===true){t.xp-=need;t.stage++;t.lastMilestoneTurn=turn;}
+          t.xp=Math.min(t.xp,1000);
+          events.progression.push({id:t.id,name:t.name,xp:gain,stage:TRACK_STAGES[t.stage],advanced:t.stage!==before,evidence:u.evidence});
+        }
+      }
+      function applyCanonTimeline(state,patch,turn,events){
+        for(const u of patch.canonEvents||[]){
+          const list=state.canonTimeline||(state.canonTimeline=[]);
+          let entry=list.find(x=>x.id===u.id);
+          if(!entry){
+            if(list.length>=400||u.status!=='planned')continue;
+            if(u.dueDay!=null&&u.dueDay<state.time.day)continue;
+            entry={id:u.id,title:u.title,baseline:u.baseline,status:'planned',dueDay:u.dueDay??null,createdTurn:turn};
+            list.push(entry);events.canon.push({id:u.id,title:u.title,status:'planned'});
+          }else{
+            if(entry.status!=='planned'||u.status==='planned')continue;
+            if(u.status==='occurred'&&entry.dueDay!=null&&state.time.day<entry.dueDay)continue;
+            if(!u.cause||!u.outcome)continue;
+            entry.status=u.status;entry.cause=u.cause;entry.outcome=u.outcome;entry.resolvedDay=state.time.day;entry.resolvedTurn=turn;
+            events.canon.push({id:entry.id,title:entry.title,status:entry.status});
+          }
+        }
+      }
+      function creationProfile(form){
+        const origin=['native','reincarnated','transported','custom'].includes(form.origin)?form.origin:'native';
+        const strength=['story','beginner','trained','elite','exceptional'].includes(form.startStrength)?form.startStrength:'story';
+        const level=Number(form.startLevel);
+        return {origin,strength,era:String(form.era||'').trim().slice(0,240),continuity:['canon','alternate','original'].includes(form.continuity)?form.continuity:'canon',...(Number.isSafeInteger(level)&&level>=1&&level<=1000?{level}:{})};
+      }
+      function campaignAge(state){
+        const start=state.creation?.startingAge,day=state.time?.day;
+        return Number.isInteger(start)&&Number.isInteger(day)?start+Math.floor(Math.max(0,day-(state.creation.startDay||1))/365):null;
+      }
+
       function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
       }
@@ -1867,6 +1929,8 @@
         arr('techniquePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,0,60));
         arr('injuries',v=>obj(v)&&slugId(v.id)&&str(v.label)&&v.label.length<=160&&num(v.severity,1,3)&&(v.recoverDay==null||num(v.recoverDay,1,100000)));
         arr('injuryRecovery',slugId);
+        arr('universePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,1,100)&&str(v.evidence)&&v.evidence.length<=240&&(v.milestone==null||typeof v.milestone==='boolean'));
+        arr('canonEvents',v=>obj(v)&&slugId(v.id)&&str(v.title)&&v.title.length<=160&&str(v.baseline)&&v.baseline.length<=600&&['planned','occurred','diverged','averted'].includes(v.status)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.status==='planned'||(str(v.cause)&&v.cause.length<=600&&str(v.outcome)&&v.outcome.length<=600)));
         arr('npcRoutines',v=>obj(v)&&safeId(v.npcId)&&slugId(v.id)&&['training','rest','cancel'].includes(v.kind)&&(v.kind==='cancel'||(num(v.days,1,30)&&(v.kind==='rest'||(str(v.discipline)&&v.discipline.length<=120&&num(v.dailyXp,1,60))))));
         arr('npcTies',v=>obj(v)&&safeId(v.fromId)&&safeId(v.toId)&&['scene','offscreen'].includes(v.source)&&str(v.reason)&&v.reason.length<=240&&(v.label==null||(str(v.label)&&v.label.length<=120))&&obj(v.delta)&&Object.keys(v.delta).length>0&&Object.keys(v.delta).every(k=>['trust','respect','affection','rivalry','suspicion'].includes(k)&&num(v.delta[k],-15,15)));
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
@@ -2301,7 +2365,7 @@
           titles: [],
           relationships: [],
           socialChanges: [], npcTraining: [], knowledge: [],
-          techniques: [], injuries: [], forms: [], routines: [], npcTies: [], clockEvents: []
+          techniques: [], injuries: [], forms: [], routines: [], npcTies: [], clockEvents: [], progression: [], canon: []
         };
 
         if (patch.time && typeof patch.time === 'object') {
@@ -2675,6 +2739,8 @@
           });
         }
 
+        applyUniverseProgress(nextState,patch,turnNumber,events);
+        applyCanonTimeline(nextState,patch,turnNumber,events);
         nextState.turnCount = turnNumber;
 
         return {
@@ -2693,7 +2759,8 @@
         const preset = WORLD_PRESETS[form.preset || 'custom'] || WORLD_PRESETS.custom;
         const p = patch || {};
         const pcPatch = p.pc || {};
-        const level = Math.max(1, Number(pcPatch.level) || 1);
+        const creation=creationProfile(form);
+        const level = creation.level||Math.max(1, Number(pcPatch.level) || 1);
         const maxHp = Math.max(40, Number(pcPatch.maxHp) || (100 + (level - 1) * 40));
         const maxStamina = Math.max(40, Number(pcPatch.maxStamina) || (100 + (level - 1) * 35));
         const maxEnergy = Math.max(20, Number(pcPatch.maxEnergy) || (60 + (level - 1) * 20));
@@ -2726,6 +2793,7 @@
         const state = {
           world: form.world.trim(),
           preset: form.preset || 'custom',
+          creation:{...creation,startDay:Number(p.time?.day)||1,...(/^\d{1,3}$/.test(String(form.age||'').trim())?{startingAge:Number(form.age)}:{})},
           currencyLabel: preset.currencyLabel,
           bountyLabel: preset.bountyLabel,
           powerLabel: preset.powerLabel,
@@ -2800,6 +2868,11 @@
           state.present = npcs.map(n => n.id);
         }
 
+        state.present=Array.from(new Set(state.present)).filter(id=>npcs.some(n=>n.id===id&&n.status!=='dead'));
+        for(const n of npcs)if(n.status==='dead')n.health=0;
+        applyTechniqueProgress(state.pc,p,state.time.day,1,{techniques:[],injuries:[],forms:[]});
+        applyUniverseProgress(state,p,1,{progression:[]});
+        applyCanonTimeline(state,p,1,{canon:[]});
         return { state, npcs };
       }
 
@@ -2939,6 +3012,8 @@
           '- Optional techniques [{id,name,kind,energyCost,staminaCost,bonus,duration}] register only already learned abilities (kind strike/guard/evade/form; bonus integer 0-40 percent; form duration 1-20 turns). Do not redefine existing costs or invent powers. techniquePractice [{id,xp}] tracks earned practice (0-60), not idle dialogue.',
           '- Persistent injuries [{id,label,severity,recoverDay}] use severity 1-3 and an absolute recovery day or null. Report injuryRecovery [id] only after actual recovery or treatment; no automatic healing of lasting injuries. Do not give the protagonist injuries that were not narrated.',
           '- Transformations are activated/deactivated mechanically only by an explicit player FORM action. Respect duration, costs and established lore; a form expiring does not erase its learned technique.',
+          '- universePractice [{id,xp,evidence,milestone}] records earned practice in a listed universe track. milestone=true only after demonstrated mastery. XP alone never grants bloodline, new powers, guild or military rank. Preserve extraordinary starting capabilities and restrictions. Do not make all worlds use the same lore.',
+          '- canonEvents [{id,title,baseline,status,dueDay,cause,outcome}] records a known canon anchor as planned first. Resolve as occurred/diverged/averted only when narrated; include cause and outcome. Never invent exact canon dates when uncertain. dueDay is optional campaign day, not a canon calendar date. Do not force canon back onto its original path after divergence.',
           '- Do not report more inventory consumption than the protagonist owns. Do not award XP for repetitive chatter or unearned feats.',
           '- Omit unchanged skills/items/newAbilities/titles (empty arrays [] are fine). Do not wrap JSON in commentary.'
         ].join('\n');
@@ -3032,6 +3107,9 @@
           ...(tactical?['=== ENGINE-RESOLVED TACTICAL EXCHANGE ===',JSON.stringify(tactical),'The player explicitly chose this single exchange. Narrate its result and exact HP/stamina/opponent health changes; the engine enforces these values. Do not add a second combat exchange or change the outcome. The marker is metadata, not spoken words.','']:[]),
           ...(formAction?['=== ENGINE-RESOLVED TRANSFORMATION ===',JSON.stringify(formAction),'Narrate this explicit transformation or reversion. Do not add other resource changes.','']:[]),
           timelineAnchor,
+          '',
+          '=== UNIVERSE PROGRESSION & CANON LEDGER ===',
+          JSON.stringify({creation:campaignState.creation||null,age:campaignAge(campaignState),tracks:trackDefinitions(campaignState),progress:campaignState.pc.universeProgress||[],events:(campaignState.canonTimeline||[]).filter(e=>e.status==='planned').slice(0,40),recentResolved:(campaignState.canonTimeline||[]).filter(e=>e.status!=='planned').slice(-20)}),
           '',
           '=== LIVE GAME STATE ===',
           JSON.stringify({
@@ -3166,6 +3244,8 @@
         const userPrompt = [
           'Create the opening chapter and starting state for this campaign:',
           `World: ${form.world}`,
+          'Player-selected creation constraints: '+JSON.stringify(creationProfile(form)),
+          'Use these as explicit constraints; do not force a weak start, isekai or canon divergence. A starting level override is binding if specified. Starting abilities must match the described powers.',
           `Protagonist Name: ${form.name}`,
           `Age: ${form.age || 'Unspecified'}`,
           `Appearance / Look: ${form.look || 'Unspecified'}`,
@@ -3189,6 +3269,7 @@
         DEFAULT_GLOBAL_RULES,
         NARRATOR_RULES,
         WORLD_PRESETS,
+        trackDefinitions, TRACK_STAGES, campaignAge, creationProfile,
         deepClone,
         clamp,
         slugify,
@@ -4849,6 +4930,8 @@ alter table portraits disable row level security;`;
       } else if (App.activeTray === 'skills') {
         const skills = (pc.skills || []).slice().sort((a, b) => b.level - a.level);
         let html = `<div class="tray-header"><span>Skills (${skills.length})</span><span>40 + 8 × Lv</span></div>`;
+        html+='<div class="section-label">Universe progression</div>';
+        for(const [id,name] of RPGEngine.trackDefinitions(st)){const t=(pc.universeProgress||[]).find(x=>x.id===id);html+=`<div class="tray-item"><div class="tray-item-top">${escapeHtml(name)}<span>${t?escapeHtml(RPGEngine.TRACK_STAGES[t.stage]):'Not tracked'}</span></div>${t?`<div class="tray-item-sub">${t.xp} practice XP · ${escapeHtml(t.lastEvidence||'')}</div>`:''}</div>`;}
         if (!skills.length) {
           html += `<div class="tray-item-sub">No skills recorded yet.</div>`;
         } else {
@@ -4923,6 +5006,10 @@ alter table portraits disable row level security;`;
             `;
           }
         }
+        const timeline=st.canonTimeline||[];
+        html+=`<div class="section-label">Canon timeline · ${escapeHtml(st.creation?.era||'Era not specified')}</div>`;
+        if(!timeline.length)html+='<div class="tray-item-sub">No recorded canon anchors yet.</div>';
+        for(const e of timeline.slice().reverse())html+=`<div class="tray-item"><div class="tray-item-top">${escapeHtml(e.title)} <span class="stat-chip">${escapeHtml(e.status)}</span></div><div class="tray-item-sub">${escapeHtml(e.baseline)}${e.dueDay?' · Day '+e.dueDay:''}</div>${e.outcome?`<div class="tray-item-sub">${escapeHtml(e.cause)} → ${escapeHtml(e.outcome)}</div>`:''}</div>`;
         const factions = st.factions || [];
         const rumors = (st.rumors || []).slice().reverse().slice(0, 6);
         if (factions.length) {
@@ -5502,6 +5589,18 @@ alter table portraits disable row level security;`;
           <input class="text-input" id="ncStart" placeholder="e.g., Whale Island / Yorknew City / Loguetown" />
         </div>
 
+        <div class="field-group">
+          <label class="field-label" for="ncEra">Canon era / timeline anchor</label>
+          <input class="text-input" id="ncEra" placeholder="e.g. One month before Academy graduation" maxlength="240" />
+        </div>
+        <div class="form-row-2">
+          <div class="field-group"><label class="field-label" for="ncOrigin">Origin</label><select class="select-input" id="ncOrigin"><option value="native">Native</option><option value="reincarnated">Reincarnated</option><option value="transported">Transported / isekai</option><option value="custom">Custom</option></select></div>
+          <div class="field-group"><label class="field-label" for="ncContinuity">Continuity</label><select class="select-input" id="ncContinuity"><option value="canon">Canon with divergence</option><option value="alternate">Alternate timeline</option><option value="original">Original world</option></select></div>
+        </div>
+        <div class="form-row-2">
+          <div class="field-group"><label class="field-label" for="ncStrength">Starting capability</label><select class="select-input" id="ncStrength"><option value="story">As described</option><option value="beginner">Beginner</option><option value="trained">Trained</option><option value="elite">Elite</option><option value="exceptional">Exceptional</option></select></div>
+          <div class="field-group"><label class="field-label" for="ncLevel">Starting level (optional)</label><input class="text-input" id="ncLevel" type="number" min="1" max="1000" placeholder="Narrator chooses" /></div>
+        </div>
         <div class="field-group">
           <label class="field-label" for="ncLength">Narrator Length</label>
           <select class="select-input" id="ncLength">
@@ -6100,6 +6199,7 @@ alter table portraits disable row level security;`;
         background: $('ncBackground').value.trim(),
         goals: $('ncGoals').value.trim(),
         startingPoint: $('ncStart').value.trim(),
+        era:$('ncEra').value.trim(),origin:$('ncOrigin').value,continuity:$('ncContinuity').value,startStrength:$('ncStrength').value,startLevel:$('ncLevel').value,
         narratorLength: $('ncLength').value,
         standingRules: $('ncRules').value.trim()
       };

@@ -35,6 +35,8 @@ function validatePatch(patch, currentDay = 1, opening = false) {
         arr('techniquePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,0,60));
         arr('injuries',v=>obj(v)&&slugId(v.id)&&str(v.label)&&v.label.length<=160&&num(v.severity,1,3)&&(v.recoverDay==null||num(v.recoverDay,1,100000)));
         arr('injuryRecovery',slugId);
+        arr('universePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,1,100)&&str(v.evidence)&&v.evidence.length<=240&&(v.milestone==null||typeof v.milestone==='boolean'));
+        arr('canonEvents',v=>obj(v)&&slugId(v.id)&&str(v.title)&&v.title.length<=160&&str(v.baseline)&&v.baseline.length<=600&&['planned','occurred','diverged','averted'].includes(v.status)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.status==='planned'||(str(v.cause)&&v.cause.length<=600&&str(v.outcome)&&v.outcome.length<=600)));
         arr('npcRoutines',v=>obj(v)&&safeId(v.npcId)&&slugId(v.id)&&['training','rest','cancel'].includes(v.kind)&&(v.kind==='cancel'||(num(v.days,1,30)&&(v.kind==='rest'||(str(v.discipline)&&v.discipline.length<=120&&num(v.dailyXp,1,60))))));
         arr('npcTies',v=>obj(v)&&safeId(v.fromId)&&safeId(v.toId)&&['scene','offscreen'].includes(v.source)&&str(v.reason)&&v.reason.length<=240&&(v.label==null||(str(v.label)&&v.label.length<=120))&&obj(v.delta)&&Object.keys(v.delta).length>0&&Object.keys(v.delta).every(k=>['trust','respect','affection','rivalry','suspicion'].includes(k)&&num(v.delta[k],-15,15)));
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));

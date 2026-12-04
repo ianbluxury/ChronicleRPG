@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.12 — Universe progression and canon continuity
+- Seven setting-specific progression track sets plus custom fallback. Practice XP capped per in-game day; advancement requires explicit demonstrated milestone. No automatic lore power, bloodline or rank unlocks. These are game-design tracks, not comprehensive researched canon rulebooks.
+- Added explicit origin, starting strength, optional exact level, continuity and era in character creation, persisted and injected in narrator context. Numeric age estimate increments each 365 campaign days (not exact birthdays).
+- Canon timeline records planned anchors, occurred/diverged/averted resolution with cause/outcome, preserves prior baseline and final status. No invented hardcoded dates; optional day scheduling. World tray displays ledger. Opening state now also applies optional progression/techniques/canon data and filters invalid present IDs.
+- 13 targeted synthetic tests passed and scripts compile. No production changes, no AI playthrough or real browser verification.
+
 ## Checkpoint 2.0.0-dev.11 — Scheduled NPC activity and directed relationships
 - Added optional training/rest routines for future in-game days, maximum 30 days per plan. Advance only on committed day changes, process each day once, skip party/present/explicitly updated/dead/captured NPCs; no teleportation, real-time tasks or forced narrative outcomes. Rest restores health but does not erase injuries or change status. NPC routine records are included in snapshots/commits and profile UI.
 - Directed NPC-to-NPC relationships with bounded changes, evidence reason and source. Scene updates require both in the prior/current scene; off-screen updates require explicit activity and matching location for both. No automatic reciprocal changes or knowledge transfer. Limited to 200 links per NPC and 12 recent links in prompt.
