@@ -5,6 +5,16 @@
 - Working branch: development/chronicle-2.0. Public repository: never commit API credentials, configured exports, private campaign records, or database secrets.
 - Keep existing single-file mobile UI and data schema compatible until a migration is explicitly designed and tested on a disposable copy.
 
+## Product scope — owner clarification
+- Chronicle RPG is a standalone GitHub Pages website with Google Drive/Apps Script storage. No Vercel or ChatGPT connector needed.
+- Aincrad Story Player / Kami Kyo is separate; never merge its campaigns, infrastructure or development with Chronicle.
+
+## Checkpoint 2.0.0-dev.2 — Drive staging
+- Added isolated Apps Script candidate for one batchUpdate per normal/opening commit, with required POST secret, script lock, retry fingerprint, stale campaign/NPC snapshot and cell guards. Website negotiates protocol; legacy remote saves still sequential.
+- Removed Drive secrets from GET URLs, used commit adapter for openings, disabled destructive background NPC-memory condensation pending archival.
+- 12 pure protocol tests and browser script syntax check passed. Live Apps Script, CORS, Safari, data compatibility and browser behavior unverified. New backend supports read/open/commit only; undo, manual edits, deletion, portrait writes and projections not implemented. No production deployment or live data changes.
+- See backend/README.md for disposable staging setup. Next: integration tests and full mutation support, secure provider gateway, memory and mobile UI.
+
 ## Checkpoint 2.0.0-dev.1 — Foundation
 - Add structural validation of opening and turn patches; reject invalid or missing state after the existing recovery attempt and restore the player move instead of committing prose-only turns.
 - Block overlapping sends and guard sync/undo/retry during pending saves.
@@ -16,7 +26,7 @@
 1. Isolated staging with synthetic campaigns; mobile Safari smoke test, invalid model reply/retry/undo cases and storage failure injection. Review validation limits against real provider response contracts.
 2. Atomic remote commit endpoint: idempotency keys, campaign revision checks, transaction or durable recovery journal, safe mirror projections. Legacy remote saves remain sequential; opening creation and undo are not yet atomic. Concurrent tabs are not guaranteed safe by localStorage.
 3. Security: server-side provider keys, authenticated campaign access, RLS with owner policies, sanitized exports, require secret on legacy Apps Script, remove hardcoded personal document reference in a coordinated migration. Do not run existing insecure sample SQL against live data.
-4. Shared provider-neutral campaign protocol and connector, with validated state patches and read-only retrieval first.
+4. Website-only provider-neutral narration and validated state patches; safe exports and portable backups. No ChatGPT integration.
 5. Searchable immutable NPC event history, canon/fog-of-war tests, deterministic progression and world-clock subsystem.
 6. Mobile UI redesign, accessibility, installable application and universal universe packs.
 

@@ -3112,10 +3112,7 @@ alter table portraits disable row level security;`;
       async function callGas(action, payload = null, method = 'POST') {
         if (!baseUrl) throw new Error('Google Apps Script Web App URL is empty.');
         let res;
-        if (method === 'GET') {
-          const qs = new URLSearchParams(Object.assign({ action }, secret ? { secret } : {}, payload || {}));
-          res = await fetch(baseUrl + (baseUrl.includes('?') ? '&' : '?') + qs.toString(), { method: 'GET' });
-        } else {
+        {
           // text/plain avoids CORS preflight on Google Apps Script Web Apps
           const body = Object.assign({ action }, secret ? { secret } : {}, payload || {});
           res = await fetch(baseUrl, {
@@ -3137,6 +3134,17 @@ alter table portraits disable row level security;`;
       return {
         isRemote: true,
         backendLabel: 'Google Drive',
+        async commitTurn(row, npcs, turn) {
+          const capabilities = await callGas('ping');
+          if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
+            await callGas('commitTurn', { row, npcs, turn });
+            return;
+          }
+          // Legacy deployments remain sequential; never fall back after an atomic error.
+          await this.upsertCampaign(row);
+          if (npcs && npcs.length) await this.upsertNpcs(row.id, npcs);
+          await this.insertTurn(row.id, turn);
+        },
         async testConnection() {
           return await callGas('ping', null, 'GET');
         },
@@ -5348,7 +5356,7 @@ alter table portraits disable row level security;`;
         App.pendingUnsavedTurn = null;
         renderAll();
         $('storyFeed').scrollTop = $('storyFeed').scrollHeight;
-        condenseBloatedNpcMemories().catch(() => {});
+        // Preserve NPC memories; destructive background condensation is disabled pending transactional archival.
         return true;
       } catch (err) {
         App.isSaving = false;
@@ -5535,8 +5543,8 @@ alter table portraits disable row level security;`;
           snapshot: null
         };
         try {
-          await App.db.upsertCampaign(campRow);
-          await App.db.insertTurn(cid, openingTurn);
+          if (App.db.commitTurn) await App.db.commitTurn(campRow, [], openingTurn);
+          else { await App.db.upsertCampaign(campRow); await App.db.insertTurn(cid, openingTurn); }
           App.campaigns = await App.db.listCampaigns();
           closeModal();
           await loadCampaign(cid);
@@ -5614,9 +5622,12 @@ alter table portraits disable row level security;`;
       };
 
       try {
-        await App.db.upsertCampaign(campRow);
-        if (npcs.length) await App.db.upsertNpcs(cid, npcs);
-        await App.db.insertTurn(cid, openingTurn);
+        if (App.db.commitTurn) await App.db.commitTurn(campRow, npcs, openingTurn);
+        else {
+          await App.db.upsertCampaign(campRow);
+          if (npcs.length) await App.db.upsertNpcs(cid, npcs);
+          await App.db.insertTurn(cid, openingTurn);
+        }
         App.campaigns = await App.db.listCampaigns();
         await loadCampaign(cid);
         showToast('Campaign created!', 'success');

@@ -1,0 +1,86 @@
+// Chronicle RPG 2.0 — STAGING ONLY. Advanced Google Sheets service required.
+function validatePatch(patch, currentDay = 1, opening = false) {
+        const fail = message => { throw new Error(message); };
+        const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+        const str = v => typeof v === 'string' && v.trim().length > 0;
+        const num = (v,min,max) => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
+        const check = (v, test, label) => { if (v !== undefined && v !== null && !test(v)) fail('Invalid ' + label); };
+        const arr = (key, validate) => {
+          if (patch[key] === undefined) return;
+          if (!Array.isArray(patch[key]) || patch[key].length > 256) fail('Invalid ' + key);
+          for (const v of patch[key]) if (!validate(v)) fail('Invalid ' + key + ' entry');
+        };
+        if (!obj(patch) || !str(patch.chronicle)) fail('Missing state chronicle');
+        if (!obj(patch.time) || !num(patch.time.day,opening ? 1 : currentDay,100000) || !str(patch.time.timeOfDay) || !str(patch.time.location)) fail('Invalid or missing timeline');
+        if (!obj(patch.pc)) fail('Missing protagonist state');
+        for (const key of ['hpChange','staminaChange','energyChange','moneyChange']) check(patch.pc[key],v=>num(v,-1000000000,1000000000),'pc.'+key);
+        for (const key of ['level','maxHp','maxStamina','maxEnergy']) check(patch.pc[key],v=>num(v,1,1000000),'pc.'+key);
+        for (const key of ['money','abilityPoints','attributePoints']) check(patch.pc[key],v=>num(v,0,1000000000),'pc.'+key);
+        check(patch.pc.statusEffects,v=>Array.isArray(v)&&v.every(str),'statusEffects');
+        check(patch.xp,v=>num(v,0,1000000),'xp');
+        if (!Array.isArray(patch.npcs) || !Array.isArray(patch.present)) fail('Missing NPC or present roster');
+        const safeId = v => str(v) && !['__proto__','constructor','prototype'].includes(v.trim().toLowerCase());
+        arr('npcs',v=>obj(v)&&safeId(v.id)&&str(v.name)&&(v.health==null||num(v.health,0,100))&&(v.inParty==null||typeof v.inParty==='boolean')&&(v.status==null||['alive','injured','dead','captured'].includes(v.status)));
+        arr('present',safeId);
+        arr('skills',v=>obj(v)&&str(v.name)&&(v.xp==null||num(v.xp,0,1000000))&&(v.level==null||num(v.level,1,1000000)));
+        arr('items',v=>obj(v)&&str(v.name)&&(opening?num(v.qty,1,1000000000):num(v.change,-1000000000,1000000000)));
+        arr('newAbilities',v=>obj(v)&&str(v.name));
+        arr('abilities',v=>obj(v)&&str(v.name));
+        arr('titles',str);
+        arr('factions',v=>obj(v)&&str(v.name));
+        arr('quests',v=>obj(v)&&str(v.title));
+        return patch;
+      }
+const TABLES=['App_Campaigns','App_Characters','App_Turns','App_Portraits'];
+function need(ok,msg){if(!ok)throw Error(msg);}
+function obj(v){return v!==null&&typeof v==='object'&&!Array.isArray(v);}
+function key(v){return typeof v==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,199}$/.test(v)&&!['constructor','prototype'].includes(v.toLowerCase());}
+function stable(v){if(Array.isArray(v))return '['+v.map(stable).join(',')+']';if(obj(v))return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';return JSON.stringify(v);}
+function cleanNpc(n){if(!n)return null;const c={...n};delete c.campaign_id;delete c.row_key;delete c.updated_at;return c;}
+function auth(secret,body){return typeof secret==='string'&&secret.length>=32&&typeof body.secret==='string'&&secret===body.secret;}
+function rowMap(values){need(values.length&&values[0].join('|')==='key|json|updated_at','Invalid header');const m=new Map();for(let i=1;i<values.length;i++){const k=String(values[i][0]||''),raw=values[i][1];if(!k&&!raw)continue;need(k&&typeof raw==='string'&&!m.has(k),'Invalid/duplicate row');const v=JSON.parse(raw);need(obj(v),'Invalid stored row');m.set(k,{index:i,value:v});}return m;}
+function value(m,k){return m.get(k)?.value||null;}
+function cells(k,v,now){const json=JSON.stringify({...v,updated_at:now});need(json.length<=49000,'Cell limit reached; archive migration required');return {values:[k,json,now].map(s=>({userEnteredValue:{stringValue:s}}))};}
+function planCommit(t,b,now,fp){
+  const r=b.row,n=b.npcs,u=b.turn;
+  need(obj(r)&&key(r.id)&&obj(r.state)&&obj(r.state.pc)&&obj(r.state.time),'Invalid campaign');
+  need(obj(u)&&key(u.id)&&Number.isSafeInteger(u.turnNumber)&&u.turnNumber>=1,'Invalid turn');
+  need(typeof u.prose==='string'&&u.prose.trim()&&typeof u.playerInput==='string','Invalid prose/input');
+  need(['opening','do','say','story','continue'].includes(u.mode),'Invalid mode');
+  need(r.state.turnCount===u.turnNumber&&r.world===r.state.world,'Campaign mismatch');
+  need(Array.isArray(n)&&n.length<=256,'Invalid NPC list');
+  const ids=new Set();for(const x of n){need(obj(x)&&key(x.id)&&typeof x.name==='string'&&x.name.trim()&&!ids.has(x.id),'Invalid/duplicate NPC');ids.add(x.id);}
+  const old=value(t.App_Campaigns,r.id),prior=value(t.App_Turns,u.id);
+  if(prior){need(prior.campaign_id===r.id&&prior.protocolFingerprint===fp,'Turn ID conflict');need(old?.state?.turnCount===u.turnNumber,'Campaign advanced; reload');return {duplicate:true,writes:[]};}
+  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');if(u.statePatch!==null)validatePatch(u.statePatch,1,true);}
+  else{
+    need(old&&old.state.turnCount+1===u.turnNumber,'Stale campaign; reload');
+    need(old.world===r.world,'World cannot change');
+    need(obj(u.snapshot)&&stable(u.snapshot.campaignState)===stable(old.state),'Campaign snapshot changed; reload');
+    validatePatch(u.statePatch,old.state.time.day||1);
+    const touched=u.snapshot.touchedNpcs;need(obj(touched),'Missing NPC snapshot');
+    need(Object.keys(touched).length===ids.size&&Object.keys(touched).every(id=>ids.has(id)),'NPC snapshot mismatch');
+    for(const id of ids)need(stable(cleanNpc(value(t.App_Characters,r.id+'::'+id)))===stable(cleanNpc(touched[id])),'NPC snapshot changed; reload');
+  }
+  for(const {value:x} of t.App_Turns.values())need(x.campaign_id!==r.id||x.turnNumber!==u.turnNumber,'Turn number already exists');
+  const writes=[];const put=(table,k,v)=>writes.push({table,index:t[table].get(k)?.index??null,data:cells(k,v,now)});
+  put('App_Campaigns',r.id,r);for(const x of n)put('App_Characters',r.id+'::'+x.id,{...x,campaign_id:r.id,row_key:r.id+'::'+x.id});
+  put('App_Turns',u.id,{...u,campaign_id:r.id,protocolFingerprint:fp});return {duplicate:false,writes};
+}
+function batchRequests(p,ids){const q=[],adds=new Map();for(const w of p.writes){need(Number.isInteger(ids[w.table]),'Missing sheet');if(w.index===null){if(!adds.has(w.table))adds.set(w.table,[]);adds.get(w.table).push(w.data);}else q.push({updateCells:{start:{sheetId:ids[w.table],rowIndex:w.index,columnIndex:0},rows:[w.data],fields:'userEnteredValue'}});}for(const [table,rows] of adds)q.push({appendCells:{sheetId:ids[table],rows,fields:'userEnteredValue'}});return q;}
+function readTables(ss,names){const t={},ids={};for(const name of names){const s=ss.getSheetByName(name);need(s&&s.getLastRow()>=1,'Missing table '+name);t[name]=rowMap(s.getRange(1,1,s.getLastRow(),3).getValues());ids[name]=s.getSheetId();}return {t,ids};}
+function digest(b){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,stable({row:b.row,npcs:b.npcs,turn:b.turn}),Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,'0')).join('');}
+function out(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}
+function doGet(){return out({ok:false,error:'Use authenticated POST'});}
+function doPost(e){let lock=null,locked=false;try{
+  const raw=e?.postData?.contents||'';need(raw.length<=2000000,'Request too large');const b=JSON.parse(raw);need(obj(b),'Invalid request');
+  const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
+  const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
+  const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='listCampaigns'||b.action==='getCampaign'){const {t}=readTables(ss,['App_Campaigns']);return out(b.action==='listCampaigns'?{ok:true,campaigns:vals(t.App_Campaigns)}:{ok:true,campaign:value(t.App_Campaigns,b.id)});}
+  if(b.action==='listNpcs'||b.action==='listTurns'){const table=b.action==='listNpcs'?'App_Characters':'App_Turns';const {t}=readTables(ss,[table]);const rows=vals(t[table]).filter(x=>x.campaign_id===b.campaignId);return out(b.action==='listNpcs'?{ok:true,npcs:rows}:{ok:true,turns:rows.sort((a,b)=>a.turnNumber-b.turnNumber)});}
+  if(b.action==='listPortraits'){const {t}=readTables(ss,['App_Portraits']);const portraits=Object.create(null);for(const x of vals(t.App_Portraits))if(x.world===b.world)portraits[x.portrait_key]=x.data_url;return out({ok:true,portraits});}
+  if(b.action==='commitTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planCommit(t,b,new Date().toISOString(),digest(b));if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber});}
+  return out({ok:false,error:'Unsupported staging operation: '+String(b.action||'')});
+}catch(e){return out({ok:false,error:String(e.message||e)});}finally{if(locked)lock.releaseLock();}}
