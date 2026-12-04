@@ -15,6 +15,10 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.18 — Adventure journal and visual refinement
+- Added journal overview from actual campaign data, chapter jumps, navigation shortcuts, portrait-backed NPC directory, signed relationship meters, and distinct Bleach/Dragon Ball/Star Wars themes. Refined card surfaces, story width and input dock. Corrected party KO ribbon to distinguish unconscious from dead.
+- Six pure visual-data tests and script compilation passed. No actual browser rendering or visual inspection yet; this is not a verified premium visual overhaul. No public release or campaign modifications.
+
 ## Checkpoint 2.0.0-dev.17 — Setting reference rulebooks
 - Added seven curated setting guides plus original-world fallback. Power limitations, institutions, relative arc anchors and selected character voices enter opening and turn prompts; menu exposes the reference. Explicit campaign divergence wins over baseline. Replaced forced canon cameo directive with era/location/agency-aware appearances.
 - Sources listed per guide (publisher/official where available, One Piece community arc index). Guide text is original design guidance informed by general canon knowledge, not an exhaustive verified character/age/location database; exact lore and live narrator compliance still need checking. No campaign data included.

@@ -1579,6 +1579,43 @@
     @media(max-width:360px){.tab-pill svg{display:none}.modes-row{gap:4px}.mode-pill{padding-left:8px;padding-right:8px}.vital-label{font-size:10px}}
     @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 
+
+    /* Personal edition: visual language and character-centric navigation */
+    body[data-theme="bleach"]{--bg-base:#101219;--bg-surface:#191d26;--bg-elevated:#232a37;--gold:#e6d9b7;--accent-glow:rgba(202,211,242,.09)}
+    body[data-theme="dragon-ball"]{--bg-base:#10151d;--bg-surface:#192332;--bg-elevated:#26364a;--gold:#ffb04f;--accent-glow:rgba(255,176,79,.1)}
+    body[data-theme="star-wars"]{--bg-base:#0c101b;--bg-surface:#151b2a;--bg-elevated:#252d40;--gold:#c6adff;--accent-glow:rgba(174,142,255,.1)}
+    .top-bar{background:linear-gradient(120deg,var(--bg-elevated),var(--bg-base));border-bottom:1px solid var(--border)}
+    .home-hero{background:radial-gradient(ellipse at top,var(--accent-glow,rgba(230,184,92,.09)),transparent 74%),var(--bg-surface);border:1px solid var(--border);border-radius:20px}
+    .turn-block{border-bottom:1px solid var(--border);padding-bottom:22px}
+    .chapter-divider{font-variant-numeric:tabular-nums}
+    .player-move{border-radius:10px}
+    .bottom-dock{background:var(--bg-surface);box-shadow:0 -6px 24px rgba(0,0,0,.18)}
+    .modal-sheet{border:1px solid var(--border-strong)}
+    .overview-head{display:flex;gap:14px;align-items:center;padding:16px;border:1px solid var(--border);border-radius:16px;background:linear-gradient(130deg,var(--bg-elevated),var(--bg-surface))}
+    .overview-avatar{width:64px;height:64px;border-radius:13px;overflow:hidden;flex:none;border:1px solid var(--border-strong)}
+    .overview-avatar img,.directory-avatar img{width:100%;height:100%;object-fit:cover}
+    .overview-name{font-size:20px;font-weight:800;overflow-wrap:anywhere}
+    .overview-eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--gold);font-weight:700}
+    .overview-sub{color:var(--text-secondary);font-size:13px;margin-top:5px;overflow-wrap:anywhere}
+    .overview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}
+    .overview-cell{border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--bg-surface);min-width:0}
+    .overview-number{font-size:23px;font-weight:750;font-variant-numeric:tabular-nums}
+    .overview-label{font-size:12px;color:var(--text-secondary)}
+    .overview-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:12px 0}
+    .overview-actions button{min-height:44px}
+    .directory-avatar{width:42px;height:42px;flex:none;border-radius:9px;overflow:hidden}
+    .directory-row>span:last-child{min-width:0}
+    .relationship-meter{margin:10px 0}
+    .relationship-meter-label{display:flex;justify-content:space-between;font-size:13px;color:var(--text-secondary)}
+    .relationship-meter-track{position:relative;height:7px;border-radius:9px;background:var(--bg-elevated);margin:5px 0;overflow:hidden}
+    .relationship-meter-track::after{content:'';position:absolute;left:50%;height:100%;width:1px;background:var(--text-muted)}
+    .relationship-meter-fill{height:100%;position:absolute;background:var(--gold);border-radius:7px}
+    .relationship-meter-fill.negative{background:var(--red)}
+    .overview-section{margin-top:14px}
+    .overview-jump{font-size:12px}
+    @media(min-width:760px){.story-feed>.turn-block,.story-feed>.chapter-nav{max-width:760px;margin-left:auto;margin-right:auto}.overview-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+    @media(max-width:360px){.overview-head{padding:10px;gap:8px}.overview-avatar{width:48px;height:48px}.overview-name{font-size:18px}}
+
   </style>
 </head>
 <body>
@@ -5084,7 +5121,8 @@ alter table portraits disable row level security;`;
       `;
 
       for (const npc of orderedNpcs) {
-        const isDead = npc.status === 'dead' || npc.health <= 0;
+        const isDead = npc.status === 'dead';
+        const isDown = !isDead && npc.health <= 0;
         const hpPct = isDead ? 0 : RPGEngine.clamp(npc.health ?? 100, 0, 100);
         const hpClass = hpPct <= 25 ? 'low' : hpPct <= 55 ? 'mid' : '';
         const spokeLast = spokeLastIds.has(npc.id);
@@ -5093,7 +5131,7 @@ alter table portraits disable row level security;`;
             <div class="char-portrait-wrap">
               ${renderAvatarInner(npc.name, getPortraitUrl(npc.name))}
               ${npc.inParty ? '<span class="card-badge crew">CREW</span>' : ''}
-              ${isDead ? '<div class="dead-ribbon">DEAD</div>' : ''}
+              ${isDead ? '<div class="dead-ribbon">DEAD</div>' : isDown?'<div class="dead-ribbon">KO</div>':''}
             </div>
             <div class="mini-hp-track"><div class="mini-hp-fill ${hpClass}" style="width:${hpPct}%"></div></div>
             <div class="char-card-name">${escapeHtml(npc.name)}</div>
@@ -5218,6 +5256,37 @@ alter table portraits disable row level security;`;
         return !q||[n.name,n.role,n.relation,...(n.aliases||[])].some(v=>String(v||'').toLowerCase().includes(q));
       }).sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     }
+
+    function campaignOverviewData(state,npcs,turns){
+      const living=npcs.filter(n=>n.status!=='dead');
+      const recent=turns.slice(-1)[0]||null;
+      return {chapters:turns.length,party:living.filter(n=>n.inParty).length,cast:npcs.length,quests:(state.quests||[]).filter(q=>q.status==='active').length,memories:npcs.reduce((n,x)=>n+(Array.isArray(x.memories)?x.memories.length:0),0),recentTurn:recent?.turnNumber||null};
+    }
+    function signedMeter(value){
+      const n=Number(value);
+      const v=Number.isFinite(n)?Math.max(-100,Math.min(100,n)):0;
+      return {value:v,left:v<0?50+v/2:50,width:Math.abs(v)/2,negative:v<0};
+    }
+    function renderSocialMeters(social){
+      return ['trust','respect','affection','rivalry','suspicion'].filter(k=>Object.prototype.hasOwnProperty.call(social||{},k)).map(k=>{
+        const m=signedMeter(social[k]);
+        return `<div class="relationship-meter"><div class="relationship-meter-label"><span>${escapeHtml(k[0].toUpperCase()+k.slice(1))}</span><strong>${m.value>0?'+':''}${m.value}</strong></div><div class="relationship-meter-track" role="meter" aria-label="${escapeHtml(k)}" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="${m.value}"><div class="relationship-meter-fill ${m.negative?'negative':''}" style="left:${m.left}%;width:${m.width}%"></div></div></div>`;
+      }).join('');
+    }
+    function openCampaignOverview(){
+      if(!App.campaign)return;
+      const st=App.campaign.state,pc=st.pc,stats=campaignOverviewData(st,App.npcs,App.turns);
+      const cells=[['Chapters',stats.chapters],['Party members',stats.party],['Known characters',stats.cast],['Active objectives',stats.quests],['Recorded memories',stats.memories],['Current day',st.time.day]];
+      const recent=(st.chronicle||[]).slice(-5).reverse();
+      openModal('Adventure journal',`
+        <div class="overview-head"><div class="overview-avatar">${renderAvatarInner(pc.name,getPortraitUrl(pc.name))}</div><div><div class="overview-eyebrow">${escapeHtml(st.world)} · Lv ${escapeHtml(String(pc.level))}</div><div class="overview-name">${escapeHtml(pc.name)}</div><div class="overview-sub">${escapeHtml(st.time.location||st.world)}</div></div></div>
+        <div class="overview-grid">${cells.map(([k,v])=>`<div class="overview-cell"><div class="overview-number">${escapeHtml(formatNumber(v))}</div><div class="overview-label">${escapeHtml(k)}</div></div>`).join('')}</div>
+        <div class="overview-actions"><button class="action-pill-btn" data-journal-nav="character">Character sheet</button><button class="action-pill-btn" data-journal-nav="cast">Character directory</button><button class="action-pill-btn" data-journal-nav="archive">Search story</button><button class="action-pill-btn" data-journal-nav="world">World & factions</button><button class="action-pill-btn" data-journal-nav="rulebook">Rulebook</button><button class="action-pill-btn" data-journal-nav="tactical">Tactical exchange</button></div>
+        <div class="section-label overview-section">Recent chronicle</div>
+        ${recent.length?recent.map(c=>{const turn=App.turns.find(t=>t.turnNumber===c.turn);return `<div class="tray-item"><div class="tray-item-top">Chapter ${escapeHtml(String(c.turn))}${turn?`<button class="action-pill-btn overview-jump" data-archive-turn="${escapeHtml(turn.id)}">Read</button>`:''}</div><div class="tray-item-sub">${escapeHtml(c.text)}</div></div>`;}).join(''):'<div class="field-hint">No chronicle entries yet.</div>'}
+      `);
+    }
+
     function renderCampaignVitals(){
       const el=$('campaignVitals');if(!el)return;
       const pc=App.campaign?.state?.pc;
@@ -5247,7 +5316,7 @@ alter table portraits disable row level security;`;
     function renderCharacterDirectory(){
       const el=$('directoryResults');if(!el)return;
       const hits=directoryMatches(App.npcs,$('directorySearch').value,$('directoryFilter').value,App.campaign?.state?.present);
-      el.innerHTML=`<div class="directory-count">${hits.length} matching characters · showing up to 100</div>`+hits.slice(0,100).map(n=>`<button class="directory-row" data-open-npc-modal="${escapeHtml(n.id)}"><span><span class="directory-name">${escapeHtml(n.name)}</span><div class="directory-detail">${escapeHtml(n.role||'NPC')} · ${escapeHtml(n.relation||'Neutral')} · ${escapeHtml(n.status||'alive')}</div></span></button>`).join('');
+      el.innerHTML=`<div class="directory-count">${hits.length} matching characters · showing up to 100</div>`+hits.slice(0,100).map(n=>`<button class="directory-row" data-open-npc-modal="${escapeHtml(n.id)}"><span class="directory-avatar">${renderAvatarInner(n.name,getPortraitUrl(n.name))}</span><span><span class="directory-name">${escapeHtml(n.name)}</span><div class="directory-detail">${escapeHtml(n.role||'NPC')} · ${escapeHtml(n.relation||'Neutral')} · ${escapeHtml(n.status||'alive')}</div></span></button>`).join('');
     }
 
     function renderStoryFeed(scrollToBottom = false) {
@@ -5725,7 +5794,7 @@ alter table portraits disable row level security;`;
         })()}
         ${npc.intelligence ? `<div><div class="section-label">Personality &amp; independent life</div>
           ${['personality','ambition','fear','location','activity'].filter(k=>npc.intelligence[k]).map(k=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(k.charAt(0).toUpperCase()+k.slice(1))}</div><div class="tray-item-sub">${escapeHtml(npc.intelligence[k])}</div></div>`).join('')}
-          ${Object.keys(npc.intelligence.social||{}).length?`<div class="section-label">Relationship dimensions</div><div class="kv-grid">${Object.entries(npc.intelligence.social).map(([k,v])=>`<div class="kv-box"><div class="kv-label">${escapeHtml(k)}</div><div class="kv-val">${escapeHtml(String(v))}</div></div>`).join('')}</div>`:''}
+          ${Object.keys(npc.intelligence.social||{}).length?`<div class="section-label">Relationship dimensions</div>${renderSocialMeters(npc.intelligence.social)}`:''}
           ${(npc.intelligence.training||[]).length?`<div class="section-label">Independent training</div>${npc.intelligence.training.map(s=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(s.name)} · Lv ${escapeHtml(String(s.level))}</div></div>`).join('')}`:''}
           ${npc.intelligence.routine?`<div class="section-label">Independent routine</div><div class="tray-item"><div class="tray-item-top">${escapeHtml(npc.intelligence.routine.kind)} · ${escapeHtml(npc.intelligence.routine.status)}</div><div class="tray-item-sub">Day ${npc.intelligence.routine.startDay}–${npc.intelligence.routine.endDay}${npc.intelligence.routine.discipline?' · '+escapeHtml(npc.intelligence.routine.discipline):''}</div></div>`:''}
           ${(npc.intelligence.ties||[]).length?`<div class="section-label">Relationships with other NPCs</div>${npc.intelligence.ties.map(t=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(App.npcs.find(n=>n.id===t.targetId)?.name||t.targetId)} · ${escapeHtml(t.label)}</div><div class="tray-item-sub">${Object.entries(t.dimensions||{}).map(([k,v])=>escapeHtml(k+': '+v)).join(' · ')}</div><div class="tray-item-sub">${escapeHtml(t.reason||'')}</div></div>`).join('')}`:''}
@@ -5802,6 +5871,7 @@ alter table portraits disable row level security;`;
             <span style="color:var(--text-secondary)">&rsaquo;</span>
           </button>
             <button class="menu-btn" data-menu-action="tactical">Tactical exchange</button>
+          <button class="menu-btn" data-menu-action="journal"><span>Adventure journal</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="rulebook"><span>Universe rulebook</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
@@ -7223,6 +7293,17 @@ alter table portraits disable row level security;`;
         return;
       }
 
+      const journalNav=e.target.closest('[data-journal-nav]');
+      if(journalNav){
+        const dest=journalNav.dataset.journalNav;
+        if(dest==='character')openProtagonistSheet();
+        else if(dest==='cast')openCharacterDirectory();
+        else if(dest==='archive')openArchiveSearch();
+        else if(dest==='rulebook')openRulebook();
+        else if(dest==='tactical')openTacticalModal();
+        else if(dest==='world'){closeModal();App.activeTray='world';renderTray();}
+        return;
+      }
       const historyNav=e.target.closest('[data-history-nav]');
       if(historyNav){
         if(App.isStreaming||App.isSaving||App.pendingUnsavedTurn)return;
@@ -7260,6 +7341,7 @@ alter table portraits disable row level security;`;
         else if (a === 'settings') openSettingsModal();
         else if (a === 'export-md') { closeModal(); exportStoryMarkdown(); }
         else if (a === 'archive-search') openArchiveSearch();
+        else if (a === 'journal') openCampaignOverview();
         else if (a === 'rulebook') openRulebook();
         else if (a === 'character-directory') openCharacterDirectory();
         else if (a === 'tactical') openTacticalModal();
