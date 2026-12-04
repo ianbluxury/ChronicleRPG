@@ -17,7 +17,7 @@
 
 ## Checkpoint 2.0.0-dev.19 — Browser QA harness
 - Added synthetic mobile-viewport Chromium/WebKit smoke harness for local-only fixture, journal, directory, relationship meters, history jump, rulebook, commit, reload and undo. No real AI, credentials, live saves or deployment; outgoing requests blocked in test.
-- CI workflow on development branch only, read-only contents permission, no artifacts or deployment. Execution must be verified from Actions logs before claiming browser success. Public repository CI logs contain synthetic data only.
+- CI workflow on development branch only, read-only contents permission, no artifacts or deployment. First Actions run 47284675393: all 210 engine tests passed; Playwright install failed on ubuntu26.04-x64 before browser launch. Pinned ubuntu-24.04 and changed smoke harness to a loopback HTTP origin for consistent localStorage semantics. Browser success requires verified logs. Public repository CI logs contain synthetic data only.
 
 ## Checkpoint 2.0.0-dev.18 — Adventure journal and visual refinement
 - Added journal overview from actual campaign data, chapter jumps, navigation shortcuts, portrait-backed NPC directory, signed relationship meters, and distinct Bleach/Dragon Ball/Star Wars themes. Refined card surfaces, story width and input dock. Corrected party KO ribbon to distinguish unconscious from dead.

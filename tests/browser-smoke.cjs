@@ -1,14 +1,18 @@
 const {chromium,webkit}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const {pathToFileURL}=require('node:url');
+const http=require('node:http');
+const fs=require('node:fs');
 (async()=>{
- for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){
+ const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(fs.readFileSync(path.resolve('index.html')));});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin='http://127.0.0.1:'+server.address().port;
+ try{for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){
   const browser=await engine.launch({headless:true});
   try{
    const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
    const errors=[];page.on('pageerror',e=>errors.push(e.message));
-   await page.route('**/*',r=>r.request().url().startsWith('file:')?r.continue():r.abort());
+   await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
    await page.addInitScript(()=>{
     if(!localStorage.getItem('chronicle_rpg_preview_store_v2')){
      localStorage.setItem('chronicle_rpg_settings_v2',JSON.stringify({storageMode:'local',aiProvider:'bridge'}));
@@ -19,7 +23,7 @@ const {pathToFileURL}=require('node:url');
      localStorage.setItem('chronicle_rpg_preview_store_v2',JSON.stringify({campaigns:{test:{id:'test',world:'Naruto',title:'Synthetic QA',state}},characters:{test:[npc]},turns:{test:turns},portraits:{}}));
     }
    });
-   await page.goto(pathToFileURL(path.resolve('index.html')).href);
+   await page.goto(origin+'/');
    await page.locator('[data-home-load="test"]').click();
    await page.locator('#campaignVitals').waitFor({state:'visible'});
    assert.equal(await page.locator('.turn-block[data-turn-id]').count(),24);
@@ -55,5 +59,5 @@ const {pathToFileURL}=require('node:url');
    assert.deepEqual(errors,[]);
    console.log(name+' mobile viewport smoke passed (synthetic only)');
   }finally{await browser.close();}
- }
+ }}finally{server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
