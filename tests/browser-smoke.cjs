@@ -27,6 +27,27 @@ const fs=require('node:fs');
    await page.locator('[data-home-load="test"]').click();
    await page.locator('#campaignVitals').waitFor({state:'visible'});
    assert.equal(await page.locator('.turn-block[data-turn-id]').count(),24);
+
+   // Portrait-first mobile layout at modern and small iPhone viewports.
+   for(const viewport of [{width:390,height:844},{width:390,height:660},{width:320,height:568},{width:375,height:500}]){
+    await page.setViewportSize(viewport);
+    const layout=await page.evaluate(()=>{
+      const rect=s=>document.querySelector(s).getBoundingClientRect();
+      const all=[...document.querySelectorAll('.bottom-dock button')];
+      return {portrait:rect('.char-portrait-wrap').width,portraitHeight:rect('.char-portrait-wrap').height,header:rect('.top-bar').height,dock:rect('.bottom-dock').height,story:rect('.story-feed').height,controls:all.every(b=>{const r=b.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.height>=30}),horizontal:document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.ok(layout.portrait>=(viewport.height>550?110:90),JSON.stringify(layout));
+    assert.ok(layout.header<=50,JSON.stringify(layout));
+    assert.ok(layout.dock<=132,JSON.stringify(layout));
+    assert.ok(layout.story>=110,JSON.stringify(layout));
+    assert.ok(layout.controls&&layout.horizontal,JSON.stringify(layout));
+    console.log(name+' '+viewport.width+'x'+viewport.height+' '+JSON.stringify(layout));
+   }
+   await page.setViewportSize({width:390,height:844});
+   await page.locator('#tabAbilities').click();
+   assert.ok(await page.locator('#trayPanel').isVisible());
+   await page.locator('#tabAbilities').click();
+
    await page.locator('#menuBtn').click();
    await page.locator('[data-menu-action="journal"]').click();
    await page.locator('.overview-name').waitFor();

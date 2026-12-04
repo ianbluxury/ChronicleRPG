@@ -1,3 +1,8 @@
+## v2.0.0-dev.22 — Portrait-first mobile UI
+- Responds to real iPhone screenshot: oversized header/footer and small cast images. Mobile-only CSS enlarges regular portrait cards from 86×104 to responsive 112–148px wide with 1.30 height ratio; compact mode preserved. Smaller header, resource strip and three-row dock; input remains 16px and all controls remain accessible. Short viewport fallback reduces portrait height.
+- Added Chromium/WebKit layout assertions for 390×844, 390×660, 320×568 and 375×500, control bounds and usable story space. Script syntax verified before commit; CI pending. No gameplay/storage/backend changes.
+- Existing staging campaign confirmed one opening turn and Garmon NPC persisted in isolated workbook; UI deployment must remain authenticated. New deployment origin may require one-time re-entry of browser settings; existing Drive saves unaffected.
+
 ## Personal preview and staging workbook — 2026-12-04
 - Combined dev.21 Actions run 47292698199 passed engine regression (225 cases) and Chromium/WebKit synthetic mobile smoke.
 - Exact dev.21 HTML deployed to a dedicated Vercel project with authentication enabled for all deployments; READY confirmed. Original GitHub Pages main unchanged. No live AI or physical iPhone verification.
