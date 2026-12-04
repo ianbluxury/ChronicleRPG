@@ -1862,6 +1862,11 @@
         arr('factions',v=>obj(v)&&str(v.name));
         arr('quests',v=>obj(v)&&str(v.title)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.type==null||['quest','clock'].includes(v.type))&&(v.status==null||['active','completed','failed'].includes(v.status)));
         arr('witnesses',safeId);
+        const slugId=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(v)&&safeId(v);
+        arr('techniques',v=>obj(v)&&slugId(v.id)&&str(v.name)&&v.name.length<=120&&['strike','guard','evade','form'].includes(v.kind)&&num(v.energyCost,0,100000)&&num(v.staminaCost,0,100000)&&num(v.bonus,0,40)&&(v.kind!=='form'||num(v.duration,1,20)));
+        arr('techniquePractice',v=>obj(v)&&slugId(v.id)&&num(v.xp,0,60));
+        arr('injuries',v=>obj(v)&&slugId(v.id)&&str(v.label)&&v.label.length<=160&&num(v.severity,1,3)&&(v.recoverDay==null||num(v.recoverDay,1,100000)));
+        arr('injuryRecovery',slugId);
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
         const socialKeys=['trust','respect','affection','rivalry','suspicion'];
         const combatKeys=['power','speed','technique','defense','perception'];
@@ -2129,6 +2134,75 @@
         return {...p,knowledge:knowledge.filter(x=>selected.has(x.i)).map(x=>x.f)};
       }
 
+
+      function learnedTechnique(pc,t){return !!t&&(pc.abilities||[]).some(a=>normalizeKey(a.name)===normalizeKey(t.name));}
+      function masteryNeeded(level){return 30+20*level;}
+      function applyTechniqueProgress(pc,patch,day,turn,events){
+        for(const def of patch.techniques||[]){
+          if(!learnedTechnique(pc,def))continue;
+          const list=pc.techniques||(pc.techniques=[]);
+          if(list.some(t=>t.id===def.id||normalizeKey(t.name)===normalizeKey(def.name))||list.length>=80)continue;
+          list.push({id:def.id,name:def.name,kind:def.kind,energyCost:def.energyCost,staminaCost:def.staminaCost,bonus:def.bonus,...(def.kind==='form'?{duration:def.duration}:{}),mastery:1,xp:0});
+          events.techniques.push({id:def.id,name:def.name,kind:'registered'});
+        }
+        for(const update of patch.techniquePractice||[]){
+          const t=(pc.techniques||[]).find(x=>x.id===update.id);
+          if(!learnedTechnique(pc,t)||!Number.isSafeInteger(update.xp)||update.xp<=0)continue;
+          const today=t.practiceDay===day?(t.dailyXp||0):0;
+          const gain=Math.min(update.xp,Math.max(0,120-today));
+          if(!gain)continue;
+          t.practiceDay=day;t.dailyXp=today+gain;t.xp=(t.xp||0)+gain;
+          t.mastery=t.mastery||1;
+          while(t.mastery<100&&t.xp>=masteryNeeded(t.mastery)){t.xp-=masteryNeeded(t.mastery);t.mastery++;}
+          if(t.mastery===100)t.xp=0;
+          events.techniques.push({id:t.id,name:t.name,kind:'practice',xp:gain,mastery:t.mastery});
+        }
+        for(const injury of patch.injuries||[]){
+          const list=pc.injuries||(pc.injuries=[]);
+          if(list.some(x=>x.id===injury.id)||list.length>=100)continue;
+          list.push({id:injury.id,label:injury.label,severity:injury.severity,recoverDay:injury.recoverDay??null,acquiredTurn:turn});
+          events.injuries.push({id:injury.id,label:injury.label,kind:'acquired'});
+        }
+        if(Array.isArray(pc.injuries)){
+          const recovered=new Set(patch.injuryRecovery||[]);
+          pc.injuries=pc.injuries.filter(i=>{
+            if(recovered.has(i.id)&&(i.recoverDay===null||i.recoverDay===undefined||day>=i.recoverDay)){
+              events.injuries.push({id:i.id,label:i.label,kind:'recovered'});return false;
+            }return true;
+          });
+        }
+        if(pc.activeForm&&turn>pc.activeForm.expiresTurn){
+          events.forms.push({name:pc.activeForm.name,kind:'expired'});delete pc.activeForm;
+        }
+      }
+      function activeFormFor(pc,turn){return pc.activeForm&&turn<=pc.activeForm.expiresTurn?pc.activeForm:null;}
+      function resolveFormAction(state,input){
+        const match=String(input||'').match(/^\[FORM:([a-z0-9_-]+|off)\](?:\s|$)/);
+        if(!match)return null;
+        const pc=state.pc,nextTurn=(state.turnCount||0)+1,active=activeFormFor(pc,nextTurn);
+        if(match[1]==='off'){
+          if(!active)throw Error('No active transformation.');
+          return {kind:'deactivate',name:active.name,energyCost:0,staminaCost:0};
+        }
+        const t=(pc.techniques||[]).find(x=>x.id===match[1]&&x.kind==='form');
+        if(!learnedTechnique(pc,t))throw Error('Transformation not learned.');
+        if(active)throw Error('Deactivate your current form before changing forms.');
+        if(pc.hp<=0||pc.energy<t.energyCost||pc.stamina<t.staminaCost)throw Error('Insufficient resources to transform.');
+        return {kind:'activate',id:t.id,name:t.name,energyCost:t.energyCost,staminaCost:t.staminaCost,bonus:t.bonus,expiresTurn:nextTurn+t.duration};
+      }
+      function enforceFormAction(patch,result){
+        if(!result)return patch;
+        const next=deepClone(patch);
+        next.pc={...next.pc,energyChange:-result.energyCost,staminaChange:-result.staminaCost};
+        return next;
+      }
+      function applyResolvedForm(state,result,events){
+        if(!result)return;
+        if(result.kind==='activate')state.pc.activeForm={id:result.id,name:result.name,bonus:result.bonus,expiresTurn:result.expiresTurn};
+        else delete state.pc.activeForm;
+        events.forms.push({name:result.name,kind:result.kind});
+      }
+
       function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
         const nextState = deepClone(campaignState);
         const npcMap = new Map(existingNpcs.map(n => [n.id, deepClone(n)]));
@@ -2144,7 +2218,7 @@
           titles: [],
           relationships: [],
           socialChanges: [], npcTraining: [], knowledge: [],
-          clockEvents: []
+          techniques: [], injuries: [], forms: [], clockEvents: []
         };
 
         if (patch.time && typeof patch.time === 'object') {
@@ -2306,6 +2380,7 @@
           }
         }
 
+        applyTechniqueProgress(pc,patch,nextState.time.day,turnNumber,events);
         const idAliasMap = Object.create(null);
         if (Array.isArray(patch.npcs)) {
           for (const incNpc of patch.npcs) {
@@ -2658,9 +2733,9 @@
 
 
       function resolveTacticalCheck(state,npcs,input){
-        const marker=String(input||'').match(/^\[TACTICAL:([a-z0-9_-]+):(strike|guard|evade):([0-9]{1,2})\](?:\s|$)/i);
+        const marker=String(input||'').match(/^\[TACTICAL:([a-z0-9_-]+):(strike|guard|evade):([0-9]{1,2})(?::([a-z0-9_-]+))?\](?:\s|$)/i);
         if(!marker)return null;
-        const [,id,rawAction,rawRoll]=marker,action=rawAction.toLowerCase(),roll=Number(rawRoll);
+        const [,id,rawAction,rawRoll,techniqueId]=marker,action=rawAction.toLowerCase(),roll=Number(rawRoll);
         if(!Number.isInteger(roll)||roll<1||roll>20)throw Error('Invalid tactical roll.');
         const pc=state.pc,foe=npcs.find(n=>n.id===id);
         if(!foe||!(state.present||[]).includes(id)||foe.status==='dead'||foe.health<=0)throw Error('Select a living opponent in the current scene.');
@@ -2668,30 +2743,39 @@
         const complete=x=>x&&COMBAT_AXES.every(k=>Number.isSafeInteger(x[k])&&x[k]>=1&&x[k]<=1000);
         if(!complete(p)||!complete(f))throw Error('Combat profiles are not calibrated yet.');
         if(pc.hp<=0)throw Error('The protagonist is incapacitated.');
-        const cost=action==='strike'?8:action==='guard'?4:6;
+        const technique=techniqueId?(pc.techniques||[]).find(t=>t.id===techniqueId):null;
+        if(techniqueId&&(!learnedTechnique(pc,technique)||technique.kind!==action))throw Error('Technique is not learned or does not match this approach.');
+        const cost=(action==='strike'?8:action==='guard'?4:6)+(technique?.staminaCost||0);
+        const energyCost=technique?.energyCost||0;
         if(pc.stamina<cost)throw Error('Insufficient stamina for this check.');
+        if(energyCost>0&&pc.energy<energyCost)throw Error('Insufficient energy for this technique.');
+        const form=activeFormFor(pc,(state.turnCount||0)+1);
+        const injuryPenalty=Math.min(.55,(pc.injuries||[]).reduce((s,i)=>s+(.045*(i.severity||0)),0));
+        const bonus=technique?(technique.bonus/100+Math.min(.25,((technique.mastery||1)-1)*.005)):0;
         const weighted=(x,weights)=>weights.reduce((v,[k,w])=>v+x[k]*w,0);
         const playerWeights=action==='strike'?[['power',.40],['speed',.25],['technique',.35]]:action==='guard'?[['defense',.55],['technique',.25],['perception',.20]]:[['speed',.55],['perception',.30],['technique',.15]];
         const foeWeights=action==='strike'?[['defense',.45],['speed',.30],['perception',.25]]:[['power',.40],['speed',.35],['technique',.25]];
         const condition=(hp,maxHp,stamina,maxStamina)=>.45+.35*clamp(hp/Math.max(1,maxHp),0,1)+.20*clamp(stamina/Math.max(1,maxStamina),0,1);
-        const player=weighted(p,playerWeights)*condition(pc.hp,pc.maxHp,pc.stamina,pc.maxStamina);
+        const player=weighted(p,playerWeights)*condition(pc.hp,pc.maxHp,pc.stamina,pc.maxStamina)*(1-injuryPenalty)*(1+bonus)*(1+(form?.bonus||0)/100);
         const enemy=weighted(f,foeWeights)*(.65+.35*clamp((foe.health??100)/100,0,1));
         const margin=player/Math.max(1,enemy)*(.78+.024*roll);
         const outcome=margin>=1.35?'decisive':margin>=1.05?'success':margin>=.82?'mixed':'failure';
         const harm=clamp(Math.round((enemy/Math.max(1,player))*6),2,20);
         const hpLoss=action==='strike'?(outcome==='failure'?harm:outcome==='mixed'?Math.ceil(harm/2):0):outcome==='failure'?harm:outcome==='mixed'?Math.ceil(harm/3):0;
         const foeLoss=action==='strike'?(outcome==='decisive'?Math.min(25,Math.round(10+margin*5)):outcome==='success'?10:outcome==='mixed'?4:0):0;
-        return {id,opponent:foe.name,action,roll,outcome,staminaCost:cost,hpLoss:Math.min(pc.hp,Math.ceil(pc.maxHp*hpLoss/100)),opponentLoss:Math.min(foe.health??100,foeLoss)};
+        return {id,opponent:foe.name,action,roll,outcome,staminaCost:cost,energyCost,techniqueId:technique?.id||null,techniqueName:technique?.name||null,form:form?.name||null,injuryPenalty:Math.round(injuryPenalty*100),hpLoss:Math.min(pc.hp,Math.ceil(pc.maxHp*hpLoss/100)),opponentLoss:Math.min(foe.health??100,foeLoss)};
       }
       function enforceTacticalCheck(patch,state,npcs,result){
         if(!result)return patch;
         const next=deepClone(patch),foe=npcs.find(n=>n.id===result.id);
-        next.pc={...next.pc,hpChange:-result.hpLoss,staminaChange:-result.staminaCost};
+        next.pc={...next.pc,hpChange:-result.hpLoss,staminaChange:-result.staminaCost,energyChange:-result.energyCost};
+        if(result.techniqueId){next.techniquePractice=(next.techniquePractice||[]).filter(t=>t.id!==result.techniqueId);next.techniquePractice.push({id:result.techniqueId,xp:result.outcome==='decisive'||result.outcome==='success'?15:8});}
         next.npcs=Array.isArray(next.npcs)?next.npcs:[];
-        const existing=next.npcs.find(n=>n.id===foe.id);
+        const matches=next.npcs.filter(n=>matchNpc(n,npcs)?.id===foe.id);
         const health=Math.max(0,(foe.health??100)-result.opponentLoss);
-        const override={id:foe.id,name:foe.name,health,status:health===0?'dead':health<100?'injured':foe.status||'alive'};
-        if(existing)Object.assign(existing,override);else next.npcs.push(override);
+        const override={id:foe.id,name:foe.name,health,status:health<100?'injured':foe.status||'alive'};
+        next.npcs=next.npcs.filter(n=>!matches.includes(n));
+        next.npcs.push({...matches[0],...override});
         return next;
       }
 
@@ -2762,6 +2846,9 @@
           '- Optional combatProfile {power,speed,technique,defense,perception}, all integers 1-1000 on a consistent campaign-local scale, initially calibrated from established lore. Set pc.combatProfile and encountered combatants when missing; never re-rate opponents to match the player. Existing ratings persist. Use the full scale for meaningful differences.',
           '- Record durable factual knowledge with knowledge [{npcId,id,text,source,sourceId}]. Use stable fact IDs. source=witness only for direct observation; source=communication only for an explicitly narrated transfer from a present NPC who already knows the identical fact; source=self only for an NPC’s own documented activity. No access to other characters’ thoughts or private scenes. Do not confuse belief with confirmed fact.',
           '- Assess established power, technique mastery, terrain, readiness, injuries and resource costs; never scale weaker or stronger opponents to the protagonist merely to manufacture suspense.',
+          '- Optional techniques [{id,name,kind,energyCost,staminaCost,bonus,duration}] register only already learned abilities (kind strike/guard/evade/form; bonus integer 0-40 percent; form duration 1-20 turns). Do not redefine existing costs or invent powers. techniquePractice [{id,xp}] tracks earned practice (0-60), not idle dialogue.',
+          '- Persistent injuries [{id,label,severity,recoverDay}] use severity 1-3 and an absolute recovery day or null. Report injuryRecovery [id] only after actual recovery or treatment; no automatic healing of lasting injuries. Do not give the protagonist injuries that were not narrated.',
+          '- Transformations are activated/deactivated mechanically only by an explicit player FORM action. Respect duration, costs and established lore; a form expiring does not erase its learned technique.',
           '- Do not report more inventory consumption than the protagonist owns. Do not award XP for repetitive chatter or unearned feats.',
           '- Omit unchanged skills/items/newAbilities/titles (empty arrays [] are fine). Do not wrap JSON in commentary.'
         ].join('\n');
@@ -2801,6 +2888,7 @@
         const activeQuests = (campaignState.quests || []).filter(q => q.status === 'active');
 
         const tactical = mode==='do'?resolveTacticalCheck(campaignState,npcs,playerInput):null;
+        const formAction = mode==='do'?resolveFormAction(campaignState,playerInput):null;
         const npcContext = relevantNpcs.map(n => ({
           id: n.id,
           name: n.name,
@@ -2850,6 +2938,7 @@
 
         const liveStateBlock = [
           ...(tactical?['=== ENGINE-RESOLVED TACTICAL EXCHANGE ===',JSON.stringify(tactical),'The player explicitly chose this single exchange. Narrate its result and exact HP/stamina/opponent health changes; the engine enforces these values. Do not add a second combat exchange or change the outcome. The marker is metadata, not spoken words.','']:[]),
+          ...(formAction?['=== ENGINE-RESOLVED TRANSFORMATION ===',JSON.stringify(formAction),'Narrate this explicit transformation or reversion. Do not add other resource changes.','']:[]),
           timelineAnchor,
           '',
           '=== LIVE GAME STATE ===',
@@ -2864,6 +2953,7 @@
               money: campaignState.pc.money, bounty: campaignState.pc.bounty,
               statusEffects: campaignState.pc.statusEffects || [],
               combatProfile: campaignState.pc.combatProfile || null,
+              techniques: campaignState.pc.techniques||[], injuries: campaignState.pc.injuries||[], activeForm: activeFormFor(campaignState.pc,(campaignState.turnCount||0)+1),
               attributes: campaignState.pc.attributes,
               abilities: campaignState.pc.abilities,
               skills: campaignState.pc.skills,
@@ -3019,6 +3109,11 @@
         npcIntelligenceContext,
         resolveTacticalCheck,
         enforceTacticalCheck,
+        resolveFormAction,
+        enforceFormAction,
+        applyResolvedForm,
+        masteryNeeded,
+        activeFormFor,
         matchNpc,
         selectNpcMemories,
         recallEpisodes,
@@ -4437,7 +4532,10 @@ alter table portraits disable row level security;`;
       const ev = turn.events || {};
       let html = '';
 
-      if(ev.tactical){const t=ev.tactical;html+=`<div class="event-card"><div class="event-card-title"><span>Tactical exchange · ${escapeHtml(t.outcome)}</span><span>d20: ${t.roll}</span></div><div class="event-card-body">${escapeHtml(t.action)} vs ${escapeHtml(t.opponent)} · Stamina −${t.staminaCost} · HP −${t.hpLoss} · Opponent health −${t.opponentLoss}%</div></div>`;}
+      for(const x of ev.techniques||[])html+=`<div class="chips-row"><span class="stat-chip gold">${escapeHtml(x.name)} · ${x.kind==='registered'?'Technique registered':'Mastery '+x.mastery+' · +'+x.xp+' XP'}</span></div>`;
+      for(const x of ev.injuries||[])html+=`<div class="chips-row"><span class="stat-chip ${x.kind==='acquired'?'neg':'pos'}">${escapeHtml(x.label)} · ${escapeHtml(x.kind)}</span></div>`;
+      for(const x of ev.forms||[])html+=`<div class="chips-row"><span class="stat-chip info">${escapeHtml(x.name)} · ${escapeHtml(x.kind)}</span></div>`;
+      if(ev.tactical){const t=ev.tactical;html+=`<div class="event-card"><div class="event-card-title"><span>Tactical exchange · ${escapeHtml(t.outcome)}</span><span>d20: ${t.roll}</span></div><div class="event-card-body">${escapeHtml(t.action)} vs ${escapeHtml(t.opponent)} · Stamina −${t.staminaCost}${t.energyCost?' · Energy −'+t.energyCost:''} · HP −${t.hpLoss} · Opponent health −${t.opponentLoss}%</div></div>`;}
       if (Array.isArray(ev.deltas) && ev.deltas.length) {
         const chips = ev.deltas.map(d => {
           if (d.text !== undefined) {
@@ -4641,10 +4739,12 @@ alter table portraits disable row level security;`;
           `;
         }
         for (const ab of learned) {
+          const tech=(pc.techniques||[]).find(t=>RPGEngine.normalizeKey(t.name)===RPGEngine.normalizeKey(ab.name));
           html += `
             <div class="tray-item">
               <div class="tray-item-top"><span>${escapeHtml(ab.name)}</span></div>
               <div class="tray-item-sub">${escapeHtml(ab.desc)}</div>
+              ${tech?`<div class="tray-item-sub">Mastery ${tech.mastery} · ${tech.xp}/${RPGEngine.masteryNeeded(tech.mastery)} XP · ${tech.energyCost} energy · ${tech.staminaCost} stamina</div>${tech.kind==='form'?`<button class="action-pill-btn" data-form-action="${escapeHtml(pc.activeForm?.id===tech.id?'off':tech.id)}">${pc.activeForm?.id===tech.id?'Revert form':'Activate form'}</button>`:''}`:''}
             </div>
           `;
         }
@@ -4880,6 +4980,8 @@ alter table portraits disable row level security;`;
           <div class="attrs-grid">${attrsHtml}</div>
         </div>
 
+        ${pc.activeForm?`<div><div class="section-label">Active transformation</div><div class="tray-item-sub">${escapeHtml(pc.activeForm.name)} · through Turn ${pc.activeForm.expiresTurn}</div></div>`:''}
+        ${(pc.injuries||[]).length?`<div><div class="section-label">Persistent injuries</div>${pc.injuries.map(i=>`<div class="tray-item"><div class="tray-item-top">${escapeHtml(i.label)} · Severity ${i.severity}</div><div class="tray-item-sub">${i.recoverDay?'Earliest recovery: Day '+i.recoverDay:'Requires narrative treatment'}</div></div>`).join('')}</div>`:''}
         ${(pc.statusEffects || []).length ? `<div><div class="section-label">Active Status Effects</div><div class="chips-row">${pc.statusEffects.map(ef => `<span class="status-effect-tag">${escapeHtml(ef)}</span>`).join('')}</div></div>` : ''}
 
         <div>
@@ -4905,6 +5007,8 @@ alter table portraits disable row level security;`;
         <select id="tacticalTarget" class="select-input">${foes.map(n=>`<option value="${escapeHtml(n.id)}">${escapeHtml(n.name)}</option>`).join('')}</select>
         <label class="field-label" for="tacticalAction">Approach</label>
         <select id="tacticalAction" class="select-input"><option value="strike">Strike (8 stamina)</option><option value="guard">Guard (4 stamina)</option><option value="evade">Evade (6 stamina)</option></select>
+        <label class="field-label" for="tacticalTechnique">Learned technique (optional)</label>
+        <select id="tacticalTechnique" class="select-input"><option value="">Basic exchange</option>${(st.pc.techniques||[]).filter(t=>t.kind!=='form').map(t=>`<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} · ${escapeHtml(t.kind)} · ${t.energyCost} energy / +${t.staminaCost} stamina</option>`).join('')}</select>
         <label class="field-label" for="tacticalDescription">Describe your technique or intent</label>
         <textarea id="tacticalDescription" class="text-area" placeholder="e.g. I feint left and slash toward his shoulder."></textarea>
         <button id="tacticalPrepare" class="action-pill-btn primary" style="min-height:44px">Roll and prepare action</button>
@@ -5502,13 +5606,16 @@ alter table portraits disable row level security;`;
       let events = { deltas: [], levelUps: [], skillUpdates: [], newAbilities: [], items: [], titles: [] };
 
       if (parsed.ok && parsed.state) {
-        let tactical=null;
+        let tactical=null,formAction=null;
         try { tactical=mode==='do'?RPGEngine.resolveTacticalCheck(App.campaign.state,App.npcs,playerInput):null;
+          formAction=mode==='do'?RPGEngine.resolveFormAction(App.campaign.state,playerInput):null;
           parsed.state=RPGEngine.enforceTacticalCheck(parsed.state,App.campaign.state,App.npcs,tactical);
+          parsed.state=RPGEngine.enforceFormAction(parsed.state,formAction);
           RPGEngine.validatePatch(parsed.state,App.campaign.state.time.day||1);
         } catch(e){App.isSaving=false;updateInputState();showToast(e.message,'error');return false;}
         const applied = RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
         if(tactical)applied.events.tactical=tactical;
+        RPGEngine.applyResolvedForm(applied.nextState,formAction,applied.events);
         nextState = applied.nextState;
         nextNpcs = applied.nextNpcs;
         upsertedNpcs = applied.upsertedNpcs;
@@ -5646,7 +5753,7 @@ alter table portraits disable row level security;`;
         return;
       }
 
-      try { if(mode==='do')RPGEngine.resolveTacticalCheck(App.campaign.state,App.npcs,playerInput); }
+      try { if(mode==='do'){RPGEngine.resolveTacticalCheck(App.campaign.state,App.npcs,playerInput);RPGEngine.resolveFormAction(App.campaign.state,playerInput);} }
       catch(e){showToast(e.message,'error');return;}
       const messages = RPGEngine.buildTurnMessages(
         App.campaign.state,
@@ -6415,9 +6522,16 @@ alter table portraits disable row level security;`;
         const target=Array.from(document.querySelectorAll('[data-turn-id]')).find(el=>el.dataset.turnId===archiveTurn.dataset.archiveTurn);
         closeModal();if(target)target.scrollIntoView({block:'start'});return;
       }
+      const formBtn=e.target.closest('[data-form-action]');
+      if(formBtn&&App.campaign&&!App.isStreaming&&!App.isSaving&&!App.pendingUnsavedTurn){
+        const id=formBtn.dataset.formAction,input='[FORM:'+id+'] '+(id==='off'?'I revert to my normal form.':'I activate the learned transformation.');
+        try{RPGEngine.resolveFormAction(App.campaign.state,input);}catch(err){showToast(err.message,'error');return;}
+        App.mode='do';$('moveInput').value=input;autoResizeTextarea();updateInputState();showToast('Transformation prepared. Send when ready.','success');return;
+      }
       if(e.target.closest('#tacticalPrepare')){
         const id=$('tacticalTarget').value,action=$('tacticalAction').value,roll=Math.floor(Math.random()*20)+1;
-        const input='[TACTICAL:'+id+':'+action+':'+roll+'] '+($('tacticalDescription').value.trim()||('I attempt to '+action+' against my opponent.'));
+        const tech=$('tacticalTechnique')?.value||'';
+        const input='[TACTICAL:'+id+':'+action+':'+roll+(tech?':'+tech:'')+'] '+($('tacticalDescription').value.trim()||('I attempt to '+action+' against my opponent.'));
         try{RPGEngine.resolveTacticalCheck(App.campaign.state,App.npcs,input);}catch(err){showToast(err.message,'error');return;}
         closeModal();App.mode='do';$('moveInput').value=input;autoResizeTextarea();updateInputState();showToast('Tactical action prepared. Send when ready.','success');return;
       }

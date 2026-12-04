@@ -15,6 +15,13 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.10 — Learned technique mastery, injuries and forms
+- Optional persistent learned technique definitions with immutable resource costs, bounded bonuses, earned mastery and daily XP cap. Tactical selection uses learned technique, stamina/energy costs and mastery; ordinary narrative combat remains available.
+- Structured protagonist injuries persist across turns, penalize tactical performance and require explicit recovery at/after earliest recovery day (or explicit treatment if no day). Tactical knockout no longer automatically sets NPC dead.
+- Explicit FORM actions enable or revert learned transformations, enforce resource costs, prevent stacking, and expire by committed turn. Form effects apply to subsequent tactical checks. Narration may still conflict; no live AI verification.
+- Ability tray, tactical modal and character profile expose new data. Both validators updated. 15 synthetic regression tests and script compilation passed. No production data or deployment changes.
+- Remaining: full autonomous schedules, inter-NPC ties, mobile overhaul, real provider playthroughs and Apps Script deployment verification.
+
 ## Checkpoint 2.0.0-dev.9 — Optional tactical combat
 - Added optional strike/guard/evade single-exchange resolution from stable campaign-local combat ratings, current HP/stamina, enemy health and d20. Strong power differences outweigh luck. Engine enforces PC health/stamina and target health changes before committing; the narrator receives the resolved exchange in its prompt. Freeform narrative combat remains available.
 - Optional protagonist combat ratings are calibrated once from a valid patch; no silent estimates or resets for existing campaigns. Added tactical preparation modal and chapter result card. Initial rating calibration is model-dependent; expanded technique costs, growth, status effects, multi-opponent rounds and prose consistency testing remain outstanding.
