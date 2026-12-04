@@ -1879,6 +1879,29 @@
         return Number.isInteger(start)&&Number.isInteger(day)?start+Math.floor(Math.max(0,day-(state.creation.startDay||1))/365):null;
       }
 
+      
+      function chronicleChecksum(entries){
+        // Accidental corruption check, not an authentication primitive.
+        const text=JSON.stringify(entries);
+        let a=2166136261;
+        for(let i=0;i<text.length;i++)a=Math.imul(a^text.charCodeAt(i),16777619)>>>0;
+        return a.toString(16).padStart(8,'0');
+      }
+      function compactCampaignSnapshot(snapshot){
+        if(!snapshot||!Array.isArray(snapshot.campaignState?.chronicle)||snapshot.chronicleRef)return snapshot;
+        const {chronicle,...rest}=snapshot.campaignState;
+        return {...snapshot,campaignState:rest,chronicleRef:{version:1,length:chronicle.length,checksum:chronicleChecksum(chronicle)}};
+      }
+      function restoreCampaignSnapshot(snapshot,currentState){
+        if(!snapshot?.campaignState)throw Error('Missing undo snapshot');
+        if(!snapshot.chronicleRef)return JSON.parse(JSON.stringify(snapshot.campaignState));
+        const ref=snapshot.chronicleRef,history=currentState?.chronicle;
+        if(ref.version!==1||!Number.isSafeInteger(ref.length)||ref.length<0||!Array.isArray(history)||history.length<ref.length)throw Error('Chronicle snapshot unavailable; restore from backup');
+        const prior=history.slice(0,ref.length);
+        if(chronicleChecksum(prior)!==ref.checksum)throw Error('Chronicle history changed; cannot safely restore');
+        return JSON.parse(JSON.stringify({...snapshot.campaignState,chronicle:prior}));
+      }
+      
       function deepClone(obj) {
         return JSON.parse(JSON.stringify(obj));
       }
@@ -3309,7 +3332,7 @@
         DEFAULT_GLOBAL_RULES,
         NARRATOR_RULES,
         WORLD_PRESETS,
-        trackDefinitions, TRACK_STAGES, campaignAge, creationProfile,
+        trackDefinitions, TRACK_STAGES, campaignAge, creationProfile, compactCampaignSnapshot, restoreCampaignSnapshot,
         deepClone,
         clamp,
         slugify,
@@ -6129,7 +6152,7 @@ alter table portraits disable row level security;`;
         App.savingPreviewInput = '';
         App.campaign = updatedCampaign;
         App.npcs = nextNpcs;
-        App.turns.push(newTurn);
+        App.turns.push({...newTurn,snapshot:RPGEngine.compactCampaignSnapshot(newTurn.snapshot)});
         App.pendingUnsavedTurn = null;
         renderAll();
         $('storyFeed').scrollTop = $('storyFeed').scrollHeight;
@@ -6194,7 +6217,7 @@ alter table portraits disable row level security;`;
       App.isSaving=true;
       updateInputState();
       try {
-        const prevState = RPGEngine.deepClone(lastTurn.snapshot.campaignState);
+        const prevState = RPGEngine.restoreCampaignSnapshot(lastTurn.snapshot,App.campaign.state);
         const touched = lastTurn.snapshot.touchedNpcs || {};
         const npcMap = new Map(App.npcs.map(n => [n.id, RPGEngine.deepClone(n)]));
         const toRestore = [];

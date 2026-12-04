@@ -95,6 +95,29 @@ function cells(k,v,now){
   return {values:fields.map(s=>s===''?{}:{userEnteredValue:{stringValue:s}})};
 }
 function emptyCells(){return {values:Array.from({length:STORAGE_WIDTH},()=>({}))};}
+
+function chronicleChecksum(entries){
+  // Accidental corruption check, not an authentication primitive.
+  const text=JSON.stringify(entries);
+  let a=2166136261;
+  for(let i=0;i<text.length;i++)a=Math.imul(a^text.charCodeAt(i),16777619)>>>0;
+  return a.toString(16).padStart(8,'0');
+}
+function compactCampaignSnapshot(snapshot){
+  if(!snapshot||!Array.isArray(snapshot.campaignState?.chronicle)||snapshot.chronicleRef)return snapshot;
+  const {chronicle,...rest}=snapshot.campaignState;
+  return {...snapshot,campaignState:rest,chronicleRef:{version:1,length:chronicle.length,checksum:chronicleChecksum(chronicle)}};
+}
+function restoreCampaignSnapshot(snapshot,currentState){
+  if(!snapshot?.campaignState)throw Error('Missing undo snapshot');
+  if(!snapshot.chronicleRef)return JSON.parse(JSON.stringify(snapshot.campaignState));
+  const ref=snapshot.chronicleRef,history=currentState?.chronicle;
+  if(ref.version!==1||!Number.isSafeInteger(ref.length)||ref.length<0||!Array.isArray(history)||history.length<ref.length)throw Error('Chronicle snapshot unavailable; restore from backup');
+  const prior=history.slice(0,ref.length);
+  if(chronicleChecksum(prior)!==ref.checksum)throw Error('Chronicle history changed; cannot safely restore');
+  return JSON.parse(JSON.stringify({...snapshot.campaignState,chronicle:prior}));
+}
+
 function planCommit(t,b,now,fp){
   const r=b.row,n=b.npcs,u=b.turn;
   need(obj(r)&&key(r.id)&&obj(r.state)&&obj(r.state.pc)&&obj(r.state.time),'Invalid campaign');
@@ -110,7 +133,8 @@ function planCommit(t,b,now,fp){
   else{
     need(old&&old.state.turnCount+1===u.turnNumber,'Stale campaign; reload');
     need(old.world===r.world,'World cannot change');
-    need(obj(u.snapshot)&&stable(u.snapshot.campaignState)===stable(old.state),'Campaign snapshot changed; reload');
+    need(obj(u.snapshot)&&stable(restoreCampaignSnapshot(u.snapshot,old.state))===stable(old.state),'Campaign snapshot changed; reload');
+    if(Array.isArray(old.state.chronicle)){need(Array.isArray(r.state.chronicle)&&r.state.chronicle.length>=old.state.chronicle.length&&stable(r.state.chronicle.slice(0,old.state.chronicle.length))===stable(old.state.chronicle),'Chronicle history is append-only');}
     validatePatch(u.statePatch,old.state.time.day||1);
     const touched=u.snapshot.touchedNpcs;need(obj(touched),'Missing NPC snapshot');
     need(Object.keys(touched).length===ids.size&&Object.keys(touched).every(id=>ids.has(id)),'NPC snapshot mismatch');
@@ -119,7 +143,7 @@ function planCommit(t,b,now,fp){
   for(const {value:x} of t.App_Turns.values())need(x.campaign_id!==r.id||x.turnNumber!==u.turnNumber,'Turn number already exists');
   const writes=[];const put=(table,k,v)=>writes.push({table,index:t[table].get(k)?.index??null,data:cells(k,v,now)});
   put('App_Campaigns',r.id,r);for(const x of n)put('App_Characters',r.id+'::'+x.id,{...x,campaign_id:r.id,row_key:r.id+'::'+x.id});
-  put('App_Turns',u.id,{...u,campaign_id:r.id,protocolFingerprint:fp});return {duplicate:false,writes};
+  put('App_Turns',u.id,{...u,snapshot:compactCampaignSnapshot(u.snapshot),campaign_id:r.id,protocolFingerprint:fp});return {duplicate:false,writes};
 }
 function planUndo(t,b,now){
   const cid=b.campaignId,tid=b.turnId;
@@ -145,7 +169,7 @@ function planUndo(t,b,now){
     if(before===null)clear('App_Characters',k);
     else {need(before.id===npcId,'Invalid NPC snapshot');put('App_Characters',k,{...before,campaign_id:cid,row_key:k});}
   }
-  const row={...camp,state:snapshot.campaignState,lastUndoId:tid};put('App_Campaigns',cid,row);clear('App_Turns',tid);
+  const row={...camp,state:restoreCampaignSnapshot(snapshot,camp.state),lastUndoId:tid};put('App_Campaigns',cid,row);clear('App_Turns',tid);
   return {duplicate:false,writes,row};
 }
 function planMutation(t,b,now){
@@ -155,6 +179,7 @@ function planMutation(t,b,now){
     const r=b.row;need(obj(r)&&key(r.id)&&obj(r.state)&&obj(b.expectedState),'Invalid campaign edit');
     const old=value(t.App_Campaigns,r.id);need(old&&stable(old.state)===stable(b.expectedState),'Campaign changed; reload');
     need(r.world===old.world&&r.state.world===old.state.world&&r.state.turnCount===old.state.turnCount&&r.state.pc?.name===old.state.pc?.name,'Cannot change campaign identity or turn number');
+    need(stable(r.state.chronicle)===stable(old.state.chronicle),'Manual edits cannot rewrite chronicle history');
     put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
   }else if(b.action==='editNpcs'){
     need(key(b.campaignId)&&value(t.App_Campaigns,b.campaignId)&&Array.isArray(b.npcs)&&b.npcs.length<=256&&obj(b.expectedNpcs),'Invalid NPC edit');
