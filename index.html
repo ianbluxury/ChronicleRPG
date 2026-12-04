@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Chronicle RPG" />
@@ -3174,6 +3174,11 @@ alter table portraits disable row level security;`;
       try { window.localStorage.setItem(key, val); return true; } catch (_) { return false; }
     }
 
+    function portableSettings(settings) {
+      const allow=['storageMode','aiProvider','geminiModel','openrouterModel','openaiModel','customModel','fontSize','fontFamily'];
+      return Object.fromEntries(allow.filter(k=>typeof settings[k]==='string').map(k=>[k,settings[k]]));
+    }
+
     function loadSettings() {
       const raw = safeStorageGet(SETTINGS_KEY);
       const defaults = {
@@ -3213,6 +3218,12 @@ alter table portraits disable row level security;`;
        ========================================================================= */
     function createGoogleDriveClient(webAppUrl, secret) {
       const baseUrl = webAppUrl.trim();
+      const campaigns=new Map(),npcCache=new Map(),turnCache=new Map(),portraitCache=new Map();
+      const clone=v=>JSON.parse(JSON.stringify(v));
+      const saveCampaign=r=>campaigns.set(r.id,clone(r.state));
+      const saveNpc=(cid,n)=>npcCache.set(cid+'::'+n.id,clone(n));
+      const saveTurn=(cid,t)=>turnCache.set(cid+'::'+t.id,t.prose);
+      const hasEdits=async()=>{const cap=await callGas('ping');if(cap.protocol===2&&cap.manualEdits!==true)throw Error('Upgrade staging backend before editing.');return cap.protocol===2;};
 
       async function callGas(action, payload = null, method = 'POST') {
         if (!baseUrl) throw new Error('Google Apps Script Web App URL is empty.');
@@ -3242,12 +3253,15 @@ alter table portraits disable row level security;`;
         async undoTurn(campaign, turn, expectedNpcs) {
           const cap=await callGas('ping');
           if(cap.protocol!==2||cap.atomicUndo!==true)throw Error('Safe undo requires the upgraded Drive backend. Existing data was not changed.');
-          await callGas('undoTurn',{campaignId:campaign.id,turnId:turn.id,expectedState:campaign.state,expectedNpcs});
+          const result=await callGas('undoTurn',{campaignId:campaign.id,turnId:turn.id,expectedState:campaign.state,expectedNpcs});
+          saveCampaign(result.campaign);turnCache.delete(campaign.id+'::'+turn.id);
+          for(const [id,n] of Object.entries(turn.snapshot.touchedNpcs||{})){if(n)saveNpc(campaign.id,n);else npcCache.delete(campaign.id+'::'+id);}
         },
         async commitTurn(row, npcs, turn) {
           const capabilities = await callGas('ping');
           if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
             await callGas('commitTurn', { row, npcs, turn });
+            saveCampaign(row);for(const n of npcs||[])saveNpc(row.id,n);saveTurn(row.id,turn);
             return;
           }
           // Legacy deployments remain sequential; never fall back after an atomic error.
@@ -3260,53 +3274,67 @@ alter table portraits disable row level security;`;
         },
         async listCampaigns() {
           const d = await callGas('listCampaigns', null, 'GET');
+          for(const c of d.campaigns||[])saveCampaign(c);
           return (d.campaigns || []).sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
         },
         async getCampaign(id) {
           const d = await callGas('getCampaign', { id }, 'GET');
-          return d.campaign || null;
+          if(d.campaign)saveCampaign(d.campaign);return d.campaign || null;
         },
         async upsertCampaign(row) {
-          await callGas('upsertCampaign', { row }, 'POST');
+          if(await hasEdits()){
+            const expectedState=campaigns.get(row.id);if(!expectedState)throw Error('Load the campaign before editing.');
+            await callGas('editCampaign',{row,expectedState});
+          }else await callGas('upsertCampaign', { row }, 'POST');
+          saveCampaign(row);
         },
         async deleteCampaign(id) {
-          await callGas('deleteCampaign', { id }, 'POST');
+          if(await hasEdits()){
+            const expectedState=campaigns.get(id);if(!expectedState)throw Error('Load campaign list before deleting.');
+            await callGas('deleteCampaign',{campaignId:id,confirmId:id,expectedState});
+          }else await callGas('deleteCampaign',{id},'POST');
+          campaigns.delete(id);
         },
         async listNpcs(campaignId) {
           const d = await callGas('listNpcs', { campaignId }, 'GET');
-          return d.npcs || [];
+          for(const n of d.npcs||[])saveNpc(campaignId,n);return d.npcs || [];
         },
         async upsertNpcs(campaignId, npcs) {
           if (!npcs || !npcs.length) return;
-          await callGas('upsertNpcs', { campaignId, npcs }, 'POST');
+          if(await hasEdits()){
+            const expectedNpcs=Object.create(null);
+            for(const n of npcs){const old=npcCache.get(campaignId+'::'+n.id);if(!old)throw Error('Reload NPC before editing.');expectedNpcs[n.id]=old;}
+            await callGas('editNpcs',{campaignId,npcs,expectedNpcs});
+          }else await callGas('upsertNpcs',{campaignId,npcs},'POST');
+          for(const n of npcs)saveNpc(campaignId,n);
         },
         async deleteNpc(campaignId, npcId) {
           await callGas('deleteNpc', { campaignId, npcId }, 'POST');
         },
         async listTurns(campaignId) {
           const d = await callGas('listTurns', { campaignId }, 'GET');
-          return d.turns || [];
+          for(const t of d.turns||[])saveTurn(campaignId,t);return d.turns || [];
         },
         async insertTurn(campaignId, turn) {
-          await callGas('insertTurn', { campaignId, turn }, 'POST');
+          if(await hasEdits()){
+            const k=campaignId+'::'+turn.id;if(!turnCache.has(k))throw Error('Reload chapter before editing.');
+            await callGas('editChapter',{campaignId,turnId:turn.id,prose:turn.prose,expectedProse:turnCache.get(k)});
+          }else await callGas('insertTurn',{campaignId,turn},'POST');
+          saveTurn(campaignId,turn);
         },
         async deleteTurn(turnId) {
           await callGas('deleteTurn', { turnId }, 'POST');
         },
         async listPortraitsForWorld(world) {
           const d = await callGas('listPortraits', { world: RPGEngine.normalizeKey(world) }, 'GET');
-          return d.portraits || {};
+          for(const [k,v] of Object.entries(d.portraits||{}))portraitCache.set(k,v);return d.portraits || {};
         },
         async upsertPortrait(world, characterName, dataUrl) {
           const key = RPGEngine.portraitKey(world, characterName);
-          await callGas('upsertPortrait', {
-            row: {
-              portrait_key: key,
-              world: RPGEngine.normalizeKey(world),
-              character_name: characterName,
-              data_url: dataUrl
-            }
-          }, 'POST');
+          const row={portrait_key:key,world:RPGEngine.normalizeKey(world),character_name:characterName,data_url:dataUrl};
+          if(await hasEdits())await callGas('setPortrait',{row,expectedData:portraitCache.get(key)||null});
+          else await callGas('upsertPortrait',{row},'POST');
+          portraitCache.set(key,dataUrl);
           return key;
         }
       };
@@ -4875,9 +4903,9 @@ alter table portraits disable row level security;`;
           <span class="stat-chip ${driveSaved ? 'pos' : 'gold'}">Apps Script URL: ${driveSaved ? 'Saved &#10003;' : 'Not set'}</span>
           <span class="stat-chip ${aiSaved ? 'pos' : 'neg'}">AI (${escapeHtml(s.aiProvider)}): ${aiSaved ? 'Ready &#10003;' : 'Key missing'}</span>
         </div>
-        <div class="field-hint">Tip: Previews reset when updated. Save your keys once, then tap <strong>Download Configured HTML</strong> for a permanent iPhone copy—or use <strong>Copy Config</strong> to restore all keys in one paste.</div>
+          <div class="field-hint">Settings stay on this browser. Export preferences without credentials; re-enter API keys and the Drive URL on another device. Do not upload private configuration or save files.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="action-pill-btn" id="copyConfigBtn" style="padding:5px 12px;font-size:12px;">Copy Config String</button>
+          <button class="action-pill-btn" id="copyConfigBtn" style="padding:5px 12px;font-size:12px;">Copy Safe Preferences</button>
           <button class="action-pill-btn" id="pasteConfigBtn" style="padding:5px 12px;font-size:12px;">Import Config String</button>
         </div>
         <div class="field-group" id="importConfigWrap" style="display:none;">
@@ -5006,8 +5034,6 @@ alter table portraits disable row level security;`;
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="action-pill-btn primary" id="saveSettingsBtn">Save Settings</button>
           <button class="action-pill-btn" id="testBackendBtn">Test Backend</button>
-          <button class="action-pill-btn" id="syncSeedToDriveBtn">Push Tae D. Black Turn 73 to Drive</button>
-          <button class="action-pill-btn purple" id="downloadConfiguredBtn">Download Configured HTML</button>
         </div>
 
         <div>
@@ -6284,7 +6310,7 @@ alter table portraits disable row level security;`;
         }
 
         closeModal();
-        showToast(persisted ? 'Settings saved & synced!' : 'Settings active for this session (preview blocks localStorage — use Download Configured HTML for iPhone).', 'success');
+        showToast(persisted ? 'Settings saved & synced!' : 'Settings active for this session only; browser storage is unavailable.', 'success');
         await initApp();
         return;
       }
@@ -6311,68 +6337,11 @@ alter table portraits disable row level security;`;
         return;
       }
 
-      if (e.target.id === 'syncSeedToDriveBtn') {
-        await pushTaeSeedToRemoteBackend();
-        return;
-      }
-
-      if (e.target.id === 'downloadConfiguredBtn') {
-        const currentCfg = {
-          storageMode: $('setStorageMode').value,
-          appsScriptUrl: $('setAppsScriptUrl').value.trim(),
-          appsScriptSecret: $('setAppsScriptSecret').value.trim(),
-          aiProvider: $('setAiProvider').value,
-          geminiKey: $('setGeminiKey').value.trim(),
-          geminiModel: $('setGeminiModel').value.trim() || 'auto',
-          openrouterKey: $('setOrKey').value.trim(),
-          openrouterModel: $('setOrModel').value.trim() || 'openrouter/free',
-          openaiKey: $('setOpenaiKey').value.trim(),
-          openaiModel: $('setOpenaiModel').value.trim() || 'gpt-4o',
-          customEndpoint: $('setCustomEndpoint') ? $('setCustomEndpoint').value.trim() : (App.settings.customEndpoint || ''),
-          customKey: $('setCustomKey') ? $('setCustomKey').value.trim() : (App.settings.customKey || ''),
-          customModel: $('setCustomModel') ? $('setCustomModel').value.trim() : (App.settings.customModel || ''),
-          supabaseUrl: $('setSupaUrl').value.trim(),
-          supabaseAnonKey: $('setSupaKey').value.trim(),
-          globalRules: $('setGlobalRules') ? $('setGlobalRules').value : App.settings.globalRules
-        };
-        let docHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
-        const injectScript = '<script>try{window.localStorage.setItem(' + JSON.stringify(SETTINGS_KEY) + ',' + JSON.stringify(JSON.stringify(currentCfg)) + ');}catch(_){}<\/script>';
-        docHtml = docHtml.replace('</head>', injectScript + '\n</head>');
-        const blob = new Blob([docHtml], { type: 'text/html;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'chronicle-rpg-configured.html';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast('Downloaded personal configured HTML!', 'success');
-        return;
-      }
-
       if (e.target.id === 'copyConfigBtn') {
-        const cfg = {
-          storageMode: $('setStorageMode').value,
-          appsScriptUrl: $('setAppsScriptUrl').value.trim(),
-          appsScriptSecret: $('setAppsScriptSecret').value.trim(),
-          aiProvider: $('setAiProvider').value,
-          geminiKey: $('setGeminiKey').value.trim(),
-          geminiModel: $('setGeminiModel').value.trim() || 'auto',
-          openrouterKey: $('setOrKey').value.trim(),
-          openrouterModel: $('setOrModel').value.trim() || 'openrouter/free',
-          openaiKey: $('setOpenaiKey').value.trim(),
-          openaiModel: $('setOpenaiModel').value.trim() || 'gpt-4o',
-          customEndpoint: $('setCustomEndpoint') ? $('setCustomEndpoint').value.trim() : (App.settings.customEndpoint || ''),
-          customKey: $('setCustomKey') ? $('setCustomKey').value.trim() : (App.settings.customKey || ''),
-          customModel: $('setCustomModel') ? $('setCustomModel').value.trim() : (App.settings.customModel || ''),
-          supabaseUrl: $('setSupaUrl').value.trim(),
-          supabaseAnonKey: $('setSupaKey').value.trim(),
-          globalRules: $('setGlobalRules') ? $('setGlobalRules').value : App.settings.globalRules
-        };
-        const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(cfg))));
+        const cfg=portableSettings(App.settings);
+        const encoded=btoa(unescape(encodeURIComponent(JSON.stringify(cfg))));
         await copyTextFallback(encoded);
-        showToast('Config string copied! Save it in Notes for 1-paste restore.', 'success');
+        showToast('Preferences copied without credentials. Re-enter keys on another device.','success');
         return;
       }
 

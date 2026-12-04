@@ -128,6 +128,45 @@ function planUndo(t,b,now){
   const row={...camp,state:snapshot.campaignState,lastUndoId:tid};put('App_Campaigns',cid,row);clear('App_Turns',tid);
   return {duplicate:false,writes,row};
 }
+function planMutation(t,b,now){
+  const writes=[];const put=(table,k,v)=>writes.push({table,index:t[table].get(k)?.index??null,data:cells(k,v,now)});
+  const clear=(table,k)=>{const entry=t[table].get(k);if(entry)writes.push({table,index:entry.index,data:emptyCells()});};
+  if(b.action==='editCampaign'){
+    const r=b.row;need(obj(r)&&key(r.id)&&obj(r.state)&&obj(b.expectedState),'Invalid campaign edit');
+    const old=value(t.App_Campaigns,r.id);need(old&&stable(old.state)===stable(b.expectedState),'Campaign changed; reload');
+    need(r.world===old.world&&r.state.world===old.state.world&&r.state.turnCount===old.state.turnCount&&r.state.pc?.name===old.state.pc?.name,'Cannot change campaign identity or turn number');
+    put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
+  }else if(b.action==='editNpcs'){
+    need(key(b.campaignId)&&value(t.App_Campaigns,b.campaignId)&&Array.isArray(b.npcs)&&b.npcs.length<=256&&obj(b.expectedNpcs),'Invalid NPC edit');
+    const seen=new Set();for(const n of b.npcs){
+      need(obj(n)&&key(n.id)&&!seen.has(n.id),'Invalid NPC');seen.add(n.id);
+      const k=b.campaignId+'::'+n.id,old=value(t.App_Characters,k);
+      need(old&&Object.prototype.hasOwnProperty.call(b.expectedNpcs,n.id)&&stable(cleanNpc(old))===stable(cleanNpc(b.expectedNpcs[n.id])),'NPC changed; reload');
+      // Manual NPC editing in the current UI is limited to pinning existing memories.
+      const a=cleanNpc(old),z=cleanNpc(n);
+      const stripPins=x=>({...x,memories:(x.memories||[]).map(m=>{const y={...m};delete y.pinned;return y;})});
+      need(stable(stripPins(a))===stable(stripPins(z))&&Array.isArray(n.memories)&&n.memories.every(m=>m.pinned===undefined||typeof m.pinned==='boolean'),'Only memory pin changes are supported');
+      put('App_Characters',k,{...old,memories:n.memories});
+    }
+  }else if(b.action==='editChapter'){
+    need(key(b.campaignId)&&key(b.turnId)&&typeof b.prose==='string'&&b.prose.trim(),'Invalid chapter edit');
+    const old=value(t.App_Turns,b.turnId);
+    const camp=value(t.App_Campaigns,b.campaignId);
+    need(camp&&old&&old.campaign_id===b.campaignId&&old.turnNumber===camp.state.turnCount&&old.prose===b.expectedProse,'Latest chapter changed; reload');
+    put('App_Turns',b.turnId,{...old,prose:b.prose});
+  }else if(b.action==='setPortrait'){
+    const r=b.row;need(obj(r)&&typeof r.portrait_key==='string'&&r.portrait_key.length<=300&&typeof r.world==='string'&&typeof r.character_name==='string','Invalid portrait identity');
+    need(typeof r.data_url==='string'&&r.data_url.length<=1000000&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(r.data_url),'Invalid portrait image');
+    const old=value(t.App_Portraits,r.portrait_key);need((old?.data_url||null)===(b.expectedData||null),'Portrait changed; reload');
+    need(!old||(old.world===r.world&&old.character_name===r.character_name),'Portrait identity mismatch');
+    put('App_Portraits',r.portrait_key,r);
+  }else if(b.action==='deleteCampaign'){
+    const id=b.campaignId;need(key(id)&&b.confirmId===id&&obj(b.expectedState),'Invalid deletion');
+    const old=value(t.App_Campaigns,id);need(old&&stable(old.state)===stable(b.expectedState),'Campaign changed; reload');
+    clear('App_Campaigns',id);for(const name of ['App_Characters','App_Turns'])for(const [k,x] of t[name])if(x.value.campaign_id===id)clear(name,k);
+  }else throw Error('Unsupported mutation');
+  return {writes,duplicate:false};
+}
 function batchRequests(p,ids){const q=[],adds=new Map();for(const w of p.writes){need(Number.isInteger(ids[w.table]),'Missing sheet');if(w.index===null){if(!adds.has(w.table))adds.set(w.table,[]);adds.get(w.table).push(w.data);}else q.push({updateCells:{start:{sheetId:ids[w.table],rowIndex:w.index,columnIndex:0},rows:[w.data],fields:'userEnteredValue'}});}for(const [table,rows] of adds)q.push({appendCells:{sheetId:ids[table],rows,fields:'userEnteredValue'}});return q;}
 function readTables(ss,names){const t={},ids={};for(const name of names){const s=ss.getSheetByName(name);need(s&&s.getLastRow()>=1,'Missing table '+name);t[name]=rowMap(s.getRange(1,1,s.getLastRow(),STORAGE_WIDTH).getValues());ids[name]=s.getSheetId();}return {t,ids};}
 function digest(b){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,stable({row:b.row,npcs:b.npcs,turn:b.turn}),Utilities.Charset.UTF_8).map(x=>(x&255).toString(16).padStart(2,'0')).join('');}
@@ -138,11 +177,16 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='listCampaigns'||b.action==='getCampaign'){const {t}=readTables(ss,['App_Campaigns']);return out(b.action==='listCampaigns'?{ok:true,campaigns:vals(t.App_Campaigns)}:{ok:true,campaign:value(t.App_Campaigns,b.id)});}
   if(b.action==='listNpcs'||b.action==='listTurns'){const table=b.action==='listNpcs'?'App_Characters':'App_Turns';const {t}=readTables(ss,[table]);const rows=vals(t[table]).filter(x=>x.campaign_id===b.campaignId);return out(b.action==='listNpcs'?{ok:true,npcs:rows}:{ok:true,turns:rows.sort((a,b)=>a.turnNumber-b.turnNumber)});}
   if(b.action==='listPortraits'){const {t}=readTables(ss,['App_Portraits']);const portraits=Object.create(null);for(const x of vals(t.App_Portraits))if(x.world===b.world)portraits[x.portrait_key]=x.data_url;return out({ok:true,portraits});}
   if(b.action==='commitTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planCommit(t,b,new Date().toISOString(),digest(b));if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber});}
   if(b.action==='undoTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planUndo(t,b,new Date().toISOString());if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,campaign:p.row});}
+  if(['editCampaign','editNpcs','editChapter','setPortrait','deleteCampaign'].includes(b.action)){
+    const names=b.action==='setPortrait'?['App_Portraits']:b.action==='editCampaign'?['App_Campaigns']:b.action==='editNpcs'?['App_Campaigns','App_Characters']:b.action==='editChapter'?['App_Campaigns','App_Turns']:TABLES.slice(0,3);
+    const {t,ids}=readTables(ss,names),p=planMutation(t,b,new Date().toISOString());
+    if(p.writes.length)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true});
+  }
   return out({ok:false,error:'Unsupported staging operation: '+String(b.action||'')});
 }catch(e){return out({ok:false,error:String(e.message||e)});}finally{if(locked)lock.releaseLock();}}
