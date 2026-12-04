@@ -15,6 +15,13 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.3 — Reconciliation and episodic memory
+- Reconciled upstream main 701e0afeea53f9d54527577c28c9570ba49e9a38: retained iPhone metadata, replaced basic recall with ranked whole-token recall across older chapters (bounded context, matching excerpts, turn IDs); did not adopt upstream blind sequential retries or re-extraction of committed chapters because they bypass transactional integrity. This is a deliberate conflict resolution; existing historical parse errors require a separate repair flow.
+- Added per-NPC query-sensitive older memory recall with first/recent/core memories and bounded prompt selection. Original stored memories remain unmodified. Narrator receives explicit fog-of-war boundaries for historical excerpts; model compliance still needs tests.
+- Added searchable in-app archive for chapters and NPC memories, direct jump to chapter, and campaign-only JSON backup (no settings/credentials exported by design). Restore/import not yet implemented.
+- 15 targeted memory tests passed on actual extracted functions, including synthetic 1,000-turn recall. Main browser script syntax passed. No browser render, model response, remote integration or live campaign tests performed.
+- Original main untouched; merge commit records both histories. No public release or deployment. Still need full backend mutation/archival, owner-only access plan, mobile verification, universe packs, living world and combat progression.
+
 ## Checkpoint 2.0.0-dev.2 — Drive staging
 - Added isolated Apps Script candidate for one batchUpdate per normal/opening commit, with required POST secret, script lock, retry fingerprint, stale campaign/NPC snapshot and cell guards. Website negotiates protocol; legacy remote saves still sequential.
 - Removed Drive secrets from GET URLs, used commit adapter for openings, disabled destructive background NPC-memory condensation pending archival.
