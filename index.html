@@ -177,10 +177,14 @@
       letter-spacing: 0.02em;
     }
 
-    /* Reading Preferences */
-    body.font-sm .chapter-prose { font-size: 16px; line-height: 1.62; }
-    body.font-md .chapter-prose { font-size: 18.5px; line-height: 1.68; }
-    body.font-lg .chapter-prose { font-size: 21px; line-height: 1.72; }
+    /* Reading Preferences & Crisp Mobile Prose Spacing */
+    .chapter-prose p { margin: 0 0 15px 0; }
+    .chapter-prose p:last-child { margin-bottom: 0; }
+    .chapter-prose em { font-style: italic; color: #f6ebd6; }
+    .chapter-prose strong { font-weight: 700; color: #ffffff; }
+    body.font-sm .chapter-prose { font-size: 16px; line-height: 1.66; }
+    body.font-md .chapter-prose { font-size: 18.5px; line-height: 1.72; }
+    body.font-lg .chapter-prose { font-size: 21px; line-height: 1.78; }
     body.font-sans .chapter-prose { font-family: var(--sans); }
 
     /* Shimmer on Level-Up Card */
@@ -2176,6 +2180,17 @@
           }
         }
       }
+
+      function normalizeProseStyle(v){return ['anime','lightnovel','book'].includes(v)?v:'anime';}
+      function proseVoicePrompt(state){
+        const world=state.world;
+        return ({
+          anime:'PROSE VOICE — ANIME EPISODE / SHONEN ('+world+'): Punchy, expressive anime pacing, sharp banter, comic timing and visceral action. Avoid stiff literary narration. Respect protagonist agency.',
+          lightnovel:'PROSE VOICE — CINEMATIC LIGHT NOVEL ('+world+'): Lively anime pacing and banter with sensory atmosphere and subtle subtext.',
+          book:'PROSE VOICE — CLASSIC NOVEL ('+world+'): Grounded, textured serialized fiction, rich environmental detail and measured pacing.'
+        })[normalizeProseStyle(state.proseStyle)];
+      }
+
       function creationProfile(form){
         const origin=['native','reincarnated','transported','custom'].includes(form.origin)?form.origin:'native';
         const strength=['story','beginner','trained','elite','exceptional'].includes(form.startStrength)?form.startStrength:'story';
@@ -3216,7 +3231,8 @@
           currencyLabel: preset.currencyLabel,
           bountyLabel: preset.bountyLabel,
           powerLabel: preset.powerLabel,
-          narratorLength: form.narratorLength || 'standard',
+          narratorLength: form.narratorLength || 'dynamic',
+          proseStyle: normalizeProseStyle(form.proseStyle),
           standingRules: form.standingRules || '',
           runningSummary: '',
           chronicle: p.chronicle ? [{ turn: 1, text: String(p.chronicle).trim() }] : [],
@@ -3382,7 +3398,8 @@
           rulebookPrompt(campaignState),
           `TARGET CHAPTER LENGTH: ${lengthGuide}`,
           '',
-          'PROSE & STORYTELLING CRAFT (write like a prestige anime light novel / serialized fiction):',
+          proseVoicePrompt(campaignState),
+          '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext—show emotion through posture, timing, and sharp dialogue rather than generic summaries.',
@@ -3414,6 +3431,7 @@
   "chronicle": "One sentence of what happened this turn."
 }`,
           'State rules:',
+          '- EARNED XP ONLY (STRICT): Default "xp": 0 on routine turns (walking, shopping, casual banter, simple questions, travel, or normal dialogue). Award XP ONLY for genuine effort, risk, or breakthroughs: minor skill/training/clever play (+10 to +25), real combat or high-stakes confrontation (+30 to +75), or major boss victory/quest completion (+80 to +150). Similarly, only grant skill XP when that specific skill is meaningfully practiced or tested.',
           '- SIGNAL OVER NOISE FOR MEMORIES: Only populate "memory" for an NPC when something genuinely NEW changes their knowledge, impression, or relationship. Set "memory": null on routine back-and-forth beats of the same ongoing conversation—never log repetitive micro-entries.',
           '- Set "pinMemory": true ONLY for true arc milestones (joining a guild, major vows, secrets revealed, life-saving rescues, romance milestones, or decisive fights).',
           '- Set "publicEvent" ONLY for notable public events visible to the room (keep null for quiet/private exchanges).',
@@ -3678,7 +3696,8 @@
           rulebookPrompt(form),
           `TARGET OPENING LENGTH: ${lengthGuide}`,
           '',
-          'PROSE & STORYTELLING CRAFT (write like a prestige anime light novel / serialized fiction):',
+          proseVoicePrompt(form),
+          '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext—show emotion through posture, timing, and sharp dialogue rather than generic summaries.',
@@ -3773,6 +3792,7 @@
         buildTurnMessages,
         buildOpeningMessages,
         runNarratorPlaytest,
+        normalizeProseStyle,
         formatPlayerMoveForPrompt,
         flattenMessagesForChatBridge
       };
@@ -4730,10 +4750,25 @@
       strip.innerHTML = html;
     }
 
+    function formatInlineMarkdown(escaped) {
+      return escaped
+        .replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+        .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*([^\s*][^*\n]*?[^\s*]|[^\s*])\*/g, '<em>$1</em>')
+        .replace(/(^|[\s(>—–-])_([^\s_][^_\n]*?[^\s_]|[^\s_])_(?=[\s.,!?;:)<—–-]|$)/g, '$1<em>$2</em>');
+    }
+
     function formatProseHtml(prose) {
-      const paragraphs = String(prose || '').split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
-      if (!paragraphs.length) return '';
-      return paragraphs.map(p => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
+      const normalized = String(prose || '').replace(/\r\n/g, '\n').trim();
+      if (!normalized) return '';
+      const rawParas = /\n\s*\n/.test(normalized)
+        ? normalized.split(/\n\s*\n/)
+        : normalized.split(/\n/);
+      const paragraphs = rawParas.map(p => p.trim()).filter(Boolean);
+      return paragraphs.map(p => {
+        const htmlLine = formatInlineMarkdown(escapeHtml(p)).replace(/\n/g, '<br>');
+        return `<p>${htmlLine}</p>`;
+      }).join('');
     }
 
     function renderTurnEventsHtml(turn) {
@@ -5536,7 +5571,8 @@
 
     function openSettingsModal() {
       const s = App.settings;
-      const curLength = App.campaign?.state?.narratorLength || 'standard';
+      const curLength = App.campaign?.state?.narratorLength || 'dynamic';
+      const curVoice = RPGEngine.normalizeProseStyle(App.campaign?.state?.proseStyle);
       const curRules = App.campaign?.state?.standingRules || '';
 
       const driveSaved = Boolean(s.appsScriptUrl);
@@ -5668,6 +5704,15 @@
           </div>
 
           <div class="field-group">
+            <label class="field-label" for="setProseStyle">Prose Voice (Current Campaign)</label>
+            <select class="select-input" id="setProseStyle">
+              <option value="anime" ${curVoice === 'anime' ? 'selected' : ''}>Anime Episode / Shonen (Punchy &amp; Expressive — Default)</option>
+              <option value="lightnovel" ${curVoice === 'lightnovel' ? 'selected' : ''}>Cinematic Light Novel (Balanced)</option>
+              <option value="book" ${curVoice === 'book' ? 'selected' : ''}>Classic Literary Novel (Slow-Burn)</option>
+            </select>
+          </div>
+
+          <div class="field-group">
             <label class="field-label" for="setStandingRules">Campaign-Specific Rules (${escapeHtml(App.campaign.state.world)} Only)</label>
             <textarea class="text-area" id="setStandingRules">${escapeHtml(curRules)}</textarea>
           </div>
@@ -5762,6 +5807,10 @@
           </select>
         </div>
 
+        <div class="field-group">
+          <label class="field-label" for="ncProseStyle">Prose voice</label>
+          <select class="select-input" id="ncProseStyle"><option value="anime">Anime Episode / Shonen</option><option value="lightnovel">Cinematic Light Novel</option><option value="book">Classic Literary Novel</option></select>
+        </div>
         <div class="field-group">
           <label class="field-label" for="ncRules">Standing Rules</label>
           <textarea class="text-area" id="ncRules">${escapeHtml(RPGEngine.WORLD_PRESETS['one-piece'].defaultRules)}</textarea>
@@ -6354,6 +6403,7 @@
         startingPoint: $('ncStart').value.trim(),
         era:$('ncEra').value.trim(),origin:$('ncOrigin').value,continuity:$('ncContinuity').value,startStrength:$('ncStrength').value,startLevel:$('ncLevel').value,
         narratorLength: $('ncLength').value,
+        proseStyle:RPGEngine.normalizeProseStyle($('ncProseStyle').value),
         standingRules: $('ncRules').value.trim()
       };
 
@@ -7019,6 +7069,7 @@
         if (App.campaign && $('setNarratorLength') && $('setStandingRules')) {
           const nextState = RPGEngine.deepClone(App.campaign.state);
           nextState.narratorLength = $('setNarratorLength').value;
+          if($('setProseStyle')) nextState.proseStyle=RPGEngine.normalizeProseStyle($('setProseStyle').value);
           nextState.standingRules = $('setStandingRules').value;
           try {
             const updated = Object.assign({}, App.campaign, { state: nextState });

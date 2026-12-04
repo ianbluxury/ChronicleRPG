@@ -15,6 +15,11 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.21 — Reconcile latest live Gemini update
+- Compared live main 2e04316a2d0f4dcc9928f0ea93e6bc542f2cbf88 with prior shared baseline 701e0afeea53f9d54527577c28c9570ba49e9a38 and integrated prose style selection (anime/light novel/classic novel) at creation and per-campaign settings, opening/turn voice prompts, mobile paragraph formatting, escaped inline Markdown and earned-XP guidance.
+- Deliberately did not restore name-based automatic presence inference or forced cameos: explicit scene IDs remain authoritative, including an empty roster. All earlier safety and persistence changes retained. XP thresholds are narrator guidance, not new hard limits.
+- Nine targeted tests passed and script compiled. Prior dev.20 Actions run 47286021289 passed 216 engine tests and both synthetic browser smoke tests. New checkpoint requires fresh CI. Main and live campaigns untouched.
+
 ## Checkpoint 2.0.0-dev.20 — Disposable narrator QA and setup cleanup
 - Verified Actions run 47284810285: 210 engine regressions and Chromium/WebKit mobile viewport synthetic smoke passed. No physical iPhone or provider run.
 - Added in-memory narrator QA via menu/settings, fictional campaign only; 1/5/10 moves plus opening, exact model, no fallback/retry, cost notice, cancellation and report. Stops on invalid state; flags mechanical invariants, no subjective story quality claim. Six mocked tests passed. No API calls made.
