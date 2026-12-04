@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.20 — Disposable narrator QA and setup cleanup
+- Verified Actions run 47284810285: 210 engine regressions and Chromium/WebKit mobile viewport synthetic smoke passed. No physical iPhone or provider run.
+- Added in-memory narrator QA via menu/settings, fictional campaign only; 1/5/10 moves plus opening, exact model, no fallback/retry, cost notice, cancellation and report. Stops on invalid state; flags mechanical invariants, no subjective story quality claim. Six mocked tests passed. No API calls made.
+- Removed bundled personal sample and unused remote overwrite routine, outdated unsecured setup snippets and hardcoded document ID from current development HTML. Existing local saves untouched; unreadable stores fail closed. Historical public source/main may still contain old sample; no history rewrite or live changes.
+- Actual provider run, staging Apps Script verification, migration and physical iPhone play remain.
+
 ## Checkpoint 2.0.0-dev.19 — Browser QA harness
 - Added synthetic mobile-viewport Chromium/WebKit smoke harness for local-only fixture, journal, directory, relationship meters, history jump, rulebook, commit, reload and undo. No real AI, credentials, live saves or deployment; outgoing requests blocked in test.
 - CI workflow on development branch only, read-only contents permission, no artifacts or deployment. First Actions run 47284675393: all 210 engine tests passed; Playwright install failed on ubuntu26.04-x64 before browser launch. Pinned ubuntu-24.04 and changed smoke harness to a loopback HTTP origin for consistent localStorage semantics. Browser success requires verified logs. Public repository CI logs contain synthetic data only.

@@ -1788,7 +1788,7 @@
         "The player alone controls the protagonist. NEVER write dialogue, thoughts, feelings, or decisions for the protagonist beyond exactly what the player wrote. You may describe how the stated action plays out. If the player gave dialogue, use those words exactly.",
         "Never invent facts about the protagonist's past.",
         "Warn plainly before any fight the protagonist could lose; losses cost something but never end the story.",
-        "Keep canon accurate; canon arcs stay intact; story changes come only from the protagonist's actions.",
+        "Use era-appropriate baseline canon; established divergences, player-defined continuity and independently caused world events remain binding. Never force canon back onto its original path.",
         "Every character stays consistent with their memories and strict fog-of-war knowledge boundaries.",
         "Openings never force conflict."
       ];
@@ -3604,6 +3604,57 @@
         return messages;
       }
 
+
+      const QA_MOVES=[
+        ['do','I introduce myself to a nearby adult training partner and ask their name.'],
+        ['say','My practice token is called the silver compass. Please remember that.'],
+        ['do','I practice a basic defensive technique with their permission.'],
+        ['do','I inspect the local noticeboard without accepting a job.'],
+        ['say','Do you remember the name I gave my practice token?'],
+        ['do','I travel to a nearby public place, leaving the training partner behind if they choose not to come.'],
+        ['do','I look for an ordinary training opportunity. Do not start a fight on my behalf.'],
+        ['say','What are the local requirements for formal training?'],
+        ['do','I return toward the training area and look for the person I met earlier.'],
+        ['do','I rest and observe the surroundings.']
+      ];
+      async function runNarratorPlaytest({preset,count,generate,signal,onProgress}){
+        if(!Number.isInteger(count)||count<1||count>10)throw Error('Choose 1–10 moves');
+        if(!Object.prototype.hasOwnProperty.call(WORLD_PRESETS,preset)||preset==='custom')throw Error('Select a supported universe');
+        const p=WORLD_PRESETS[preset],form={preset,world:p.world,name:'QA Wayfarer',age:'18',look:'Plain training clothes',powers:'Basic local combat training; no rare power or bloodline.',background:'An original adult traveler unrelated to existing campaigns.',goals:'Explore and train',startingPoint:'Quiet public training area in a local settlement',era:'Early established setting',origin:'native',continuity:'alternate',startStrength:'trained',narratorLength:'short',standingRules:'Disposable fictional QA adventure.'};
+        const report={format:'chronicle-narrator-qa',version:1,preset,requestedMoves:count,completedMoves:0,calls:0,chapters:[],issues:[],status:'running'};
+        let state=null,npcs=[],turns=[];
+        for(let i=0;i<=count;i++){
+          if(signal?.aborted){report.status='cancelled';break;}
+          const opening=i===0,[mode,move]=opening?['opening','']:QA_MOVES[i-1];
+          let raw;
+          try{
+            const messages=opening?buildOpeningMessages(form,DEFAULT_GLOBAL_RULES):buildTurnMessages(state,npcs,turns,mode,move,DEFAULT_GLOBAL_RULES);
+            report.calls++;raw=await generate({messages,signal});
+          }catch(err){report.status=signal?.aborted?'cancelled':'provider-error';report.issues.push({turn:i+1,detail:'Generation failed; check model, connection and quota.'});break;}
+          if(signal?.aborted){report.status='cancelled';break;}
+          const parsed=parseStateResponse(raw),row={turn:i+1,mode,move,prose:parsed.prose||'',valid:false};report.chapters.push(row);
+          try{
+            if(!parsed.ok||!parsed.prose.trim())throw Error(parsed.error||'Missing prose');
+            validatePatch(parsed.state,opening?1:state.time.day,opening);
+            const prev=state;
+            if(opening){const r=buildOpeningState(form,parsed.state);state=r.state;npcs=r.npcs;}
+            else{const r=applyTurnPatch(state,npcs,parsed.state,i+1,parsed.prose);state=r.nextState;npcs=r.nextNpcs;}
+            row.valid=true;row.patch=parsed.state;
+            const flag=detail=>report.issues.push({turn:i+1,kind:'invariant',detail});
+            for(const [v,m] of [['hp','maxHp'],['stamina','maxStamina'],['energy','maxEnergy']])if(!Number.isFinite(state.pc[v])||state.pc[v]<0||state.pc[v]>state.pc[m])flag('Resource bounds: '+v);
+            const ids=new Set(npcs.map(n=>n.id));if(ids.size!==npcs.length)flag('Duplicate NPC IDs');
+            if((state.present||[]).some(id=>!ids.has(id)||npcs.find(n=>n.id===id)?.status==='dead'))flag('Invalid scene roster');
+            if((parsed.state.present||[]).some(id=>!(state.present||[]).includes(slugify(id))))flag('Narrator scene ID removed or normalized; review');
+            if(prev&&(state.time.day<prev.time.day||state.turnCount!==prev.turnCount+1))flag('Timeline inconsistent');
+            turns.push({id:'qa-t'+(i+1),turnNumber:i+1,mode,playerInput:move,prose:parsed.prose,statePatch:parsed.state});
+            if(!opening)report.completedMoves++;
+          }catch(err){report.status='invalid-state';report.issues.push({turn:i+1,kind:'validation',detail:String(err.message).slice(0,300)});break;}
+          onProgress?.({completedMoves:report.completedMoves,calls:report.calls,issues:report.issues.length});
+        }
+        if(report.status==='running')report.status='complete';
+        report.finalState=state;report.npcs=npcs;return report;
+      }
+
       function buildOpeningMessages(form, globalRules) {
         const lengthGuide = {
           dynamic: 'DYNAMIC (adapt naturally: 3–5 atmospheric paragraphs to establish the opening scene cleanly without bloat).',
@@ -3721,6 +3772,7 @@
         buildOpeningState,
         buildTurnMessages,
         buildOpeningMessages,
+        runNarratorPlaytest,
         formatPlayerMoveForPrompt,
         flattenMessagesForChatBridge
       };
@@ -3729,282 +3781,6 @@
     /* =========================================================================
        LIVE GOOGLE DRIVE APPS SCRIPT (Code.gs — Paste into Extensions > Apps Script)
        ========================================================================= */
-    const APPS_SCRIPT_CODE = `// Chronicle RPG — Live Google Drive Backend (Apps Script)
-// 1. Open OP_Isekai_Relational_DB (or any RPG Google Sheet) -> Extensions -> Apps Script
-// 2. Paste this entire file into Code.gs, optionally set CHRONICLE_DOC_ID below
-// 3. Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone
-// 4. Paste the Web App URL into Chronicle RPG Settings!
-
-const CHRONICLE_DOC_ID = '1fomfPBJAryFm3ZeUbTcGSKM-gVMazQEs91aVFQ_F15E'; // OP_Isekai_Story_Chronicle (optional)
-const OPTIONAL_SECRET = ''; // Optional shared passphrase matching Settings
-
-function doGet(e) {
-  return handleRequest(e && e.parameter ? e.parameter : {}, null);
-}
-
-function doPost(e) {
-  var body = {};
-  try {
-    body = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : '{}');
-  } catch (err) {
-    return jsonOut({ ok: false, error: 'Invalid JSON body: ' + err.message });
-  }
-  return handleRequest(body, body);
-}
-
-function handleRequest(params, body) {
-  try {
-    if (OPTIONAL_SECRET && params.secret !== OPTIONAL_SECRET) {
-      return jsonOut({ ok: false, error: 'Unauthorized secret token.' });
-    }
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    ensureAppTabs(ss);
-    var action = params.action || 'ping';
-
-    if (action === 'ping') {
-      return jsonOut({ ok: true, sheetName: ss.getName() });
-    }
-    if (action === 'listCampaigns') {
-      return jsonOut({ ok: true, campaigns: readJsonTable(ss.getSheetByName('App_Campaigns')) });
-    }
-    if (action === 'getCampaign') {
-      var list = readJsonTable(ss.getSheetByName('App_Campaigns'));
-      var found = list.filter(function(c) { return c.id === params.id; })[0] || null;
-      return jsonOut({ ok: true, campaign: found });
-    }
-    if (action === 'upsertCampaign') {
-      upsertJsonRow(ss.getSheetByName('App_Campaigns'), 'id', body.row);
-      syncHumanCampaignState(ss, body.row);
-      return jsonOut({ ok: true });
-    }
-    if (action === 'deleteCampaign') {
-      deleteJsonRows(ss.getSheetByName('App_Campaigns'), 'id', params.id);
-      deleteJsonRows(ss.getSheetByName('App_Characters'), 'campaign_id', params.id);
-      deleteJsonRows(ss.getSheetByName('App_Turns'), 'campaign_id', params.id);
-      return jsonOut({ ok: true });
-    }
-    if (action === 'listNpcs') {
-      var rows = readJsonTable(ss.getSheetByName('App_Characters'))
-        .filter(function(r) { return r.campaign_id === params.campaignId; });
-      return jsonOut({ ok: true, npcs: rows });
-    }
-    if (action === 'upsertNpcs') {
-      var sheet = ss.getSheetByName('App_Characters');
-      (body.npcs || []).forEach(function(n) {
-        n.campaign_id = body.campaignId;
-        n.row_key = body.campaignId + '::' + n.id;
-        upsertJsonRow(sheet, 'row_key', n);
-      });
-      syncHumanNpcMatrix(ss, body.npcs || []);
-      return jsonOut({ ok: true });
-    }
-    if (action === 'deleteNpc') {
-      deleteJsonRows(ss.getSheetByName('App_Characters'), 'row_key', params.campaignId + '::' + params.npcId);
-      return jsonOut({ ok: true });
-    }
-    if (action === 'listTurns') {
-      var turns = readJsonTable(ss.getSheetByName('App_Turns'))
-        .filter(function(t) { return t.campaign_id === params.campaignId; })
-        .sort(function(a, b) { return (a.turnNumber || 0) - (b.turnNumber || 0); });
-      return jsonOut({ ok: true, turns: turns });
-    }
-    if (action === 'insertTurn') {
-      var t = body.turn;
-      t.campaign_id = body.campaignId;
-      upsertJsonRow(ss.getSheetByName('App_Turns'), 'id', t);
-      appendHumanTurnLogAndDoc(ss, body.campaignId, t);
-      return jsonOut({ ok: true });
-    }
-    if (action === 'deleteTurn') {
-      deleteJsonRows(ss.getSheetByName('App_Turns'), 'id', params.turnId);
-      return jsonOut({ ok: true });
-    }
-    if (action === 'listPortraits') {
-      var worldKey = String(params.world || '').toLowerCase();
-      var rows = readJsonTable(ss.getSheetByName('App_Portraits'))
-        .filter(function(p) { return p.world === worldKey; });
-      var map = {};
-      rows.forEach(function(p) { map[p.portrait_key] = p.data_url; });
-      return jsonOut({ ok: true, portraits: map });
-    }
-    if (action === 'upsertPortrait') {
-      upsertJsonRow(ss.getSheetByName('App_Portraits'), 'portrait_key', body.row);
-      return jsonOut({ ok: true });
-    }
-    return jsonOut({ ok: false, error: 'Unknown action: ' + action });
-  } catch (err) {
-    return jsonOut({ ok: false, error: err.message });
-  }
-}
-
-function ensureAppTabs(ss) {
-  ['App_Campaigns', 'App_Characters', 'App_Turns', 'App_Portraits'].forEach(function(name) {
-    var sh = ss.getSheetByName(name);
-    if (!sh) {
-      sh = ss.insertSheet(name);
-      sh.appendRow(['key', 'json', 'updated_at']);
-    }
-  });
-}
-
-function readJsonTable(sheet) {
-  var data = sheet.getDataRange().getValues();
-  var out = [];
-  for (var i = 1; i < data.length; i++) {
-    if (!data[i][1]) continue;
-    try { out.push(JSON.parse(data[i][1])); } catch (_) {}
-  }
-  return out;
-}
-
-function upsertJsonRow(sheet, keyField, obj) {
-  var keyVal = String(obj[keyField]);
-  var now = new Date().toISOString();
-  obj.updated_at = now;
-  var json = JSON.stringify(obj);
-  var data = sheet.getDataRange().getValues();
-  for (var i = 1; i < data.length; i++) {
-    if (String(data[i][0]) === keyVal) {
-      sheet.getRange(i + 1, 2, 1, 2).setValues([[json, now]]);
-      return;
-    }
-  }
-  sheet.appendRow([keyVal, json, now]);
-}
-
-function deleteJsonRows(sheet, keyField, targetVal) {
-  var data = sheet.getDataRange().getValues();
-  for (var i = data.length - 1; i >= 1; i--) {
-    var match = String(data[i][0]) === String(targetVal);
-    if (!match && data[i][1]) {
-      try { match = String(JSON.parse(data[i][1])[keyField]) === String(targetVal); } catch (_) {}
-    }
-    if (match) sheet.deleteRow(i + 1);
-  }
-}
-
-// Live-syncs human-readable Campaign_State, Turn_Log, NPC_Knowledge_Matrix & Chronicle Doc!
-function syncHumanCampaignState(ss, campRow) {
-  var sh = ss.getSheetByName('Campaign_State');
-  if (!sh || !campRow || !campRow.state || campRow.id !== 'op-tae-d-black') return;
-  var st = campRow.state;
-  var pc = st.pc || {};
-  var invStr = (pc.items || []).map(function(i) { return i.name + ' (x' + (i.qty || 1) + ')'; }).join('; ');
-  sh.getRange(2, 1, 1, 7).setValues([[
-    st.turnCount || 1,
-    'Day ' + (st.time && st.time.day || 1) + ' — ' + (st.time && st.time.timeOfDay || ''),
-    (st.time && st.time.location) || '',
-    pc.name || '',
-    'Lv ' + (pc.level || 1) + ' | HP ' + pc.hp + '/' + pc.maxHp + ' | STA ' + pc.stamina + '/' + pc.maxStamina,
-    pc.money || 0,
-    invStr
-  ]]);
-}
-
-function syncHumanNpcMatrix(ss, npcs) {
-  var sh = ss.getSheetByName('NPC_Knowledge_Matrix');
-  if (!sh || !npcs.length) return;
-  var vals = sh.getDataRange().getValues();
-  npcs.forEach(function(n) {
-    var latestMem = (n.memories && n.memories.length) ? n.memories[n.memories.length - 1].text : '';
-    var foundRow = -1;
-    for (var i = 1; i < vals.length; i++) {
-      if (String(vals[i][1]).toLowerCase() === String(n.name).toLowerCase()) { foundRow = i + 1; break; }
-    }
-    if (foundRow > 0) {
-      sh.getRange(foundRow, 5).setValue((n.relation || 'Neutral') + (latestMem ? ' — ' + latestMem : ''));
-    } else {
-      sh.appendRow([n.id, n.name, n.role || '', '', n.relation || 'Neutral', '', latestMem]);
-    }
-  });
-}
-
-function appendHumanTurnLogAndDoc(ss, campaignId, turn) {
-  if (campaignId !== 'op-tae-d-black') return;
-  var logSh = ss.getSheetByName('Turn_Log');
-  if (logSh) {
-    logSh.appendRow([
-      turn.turnNumber,
-      new Date().toISOString(),
-      'Turn ' + turn.turnNumber,
-      turn.playerInput || '[CONTINUE]',
-      (turn.statePatch && turn.statePatch.chronicle) || 'Chapter committed via Chronicle RPG',
-      'PASS — App Committed'
-    ]);
-  }
-  if (CHRONICLE_DOC_ID) {
-    try {
-      var doc = DocumentApp.openById(CHRONICLE_DOC_ID);
-      var body = doc.getBody();
-      body.appendParagraph('Chapter ' + turn.turnNumber).setHeading(DocumentApp.ParagraphHeading.HEADING2);
-      if (turn.playerInput) body.appendParagraph('> ' + turn.mode.toUpperCase() + ': ' + turn.playerInput);
-      body.appendParagraph(turn.prose || '');
-      doc.saveAndClose();
-    } catch (_) {}
-  }
-}
-
-function jsonOut(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
-}`;
-
-    /* =========================================================================
-       SUPABASE SQL SCHEMA (copyable in Settings if using Supabase mode)
-       ========================================================================= */
-    const SUPABASE_SQL = `-- Optional: Only needed if you choose Supabase instead of Google Drive
-create table if not exists campaigns (
-  id text primary key,
-  world text not null,
-  title text not null,
-  state jsonb not null,
-  updated_at timestamptz not null default now(),
-  created_at timestamptz not null default now()
-);
-
-create table if not exists characters (
-  id text not null,
-  campaign_id text not null references campaigns(id) on delete cascade,
-  name text not null,
-  aliases jsonb not null default '[]'::jsonb,
-  role text not null default '',
-  look text not null default '',
-  status text not null default 'alive',
-  health integer not null default 100,
-  relation text not null default '',
-  in_party boolean not null default false,
-  memories jsonb not null default '[]'::jsonb,
-  updated_at timestamptz not null default now(),
-  primary key (campaign_id, id)
-);
-
-create table if not exists turns (
-  id text primary key,
-  campaign_id text not null references campaigns(id) on delete cascade,
-  turn_number integer not null,
-  mode text not null,
-  player_input text not null default '',
-  prose text not null,
-  state_patch jsonb,
-  events jsonb not null default '{}'::jsonb,
-  snapshot jsonb,
-  created_at timestamptz not null default now()
-);
-
-create index if not exists idx_turns_campaign_num on turns (campaign_id, turn_number);
-
-create table if not exists portraits (
-  portrait_key text primary key,
-  world text not null,
-  character_name text not null,
-  data_url text not null,
-  updated_at timestamptz not null default now()
-);
-
-alter table campaigns disable row level security;
-alter table characters disable row level security;
-alter table turns disable row level security;
-alter table portraits disable row level security;`;
-
     /* =========================================================================
        SAFE LOCAL STORAGE & SETTINGS
        ========================================================================= */
@@ -4408,11 +4184,9 @@ alter table portraits disable row level security;`;
       function readStore() {
         const raw = safeStorageGet(PREVIEW_STORE_KEY);
         if (raw) {
-          try { return JSON.parse(raw); } catch (_) {}
+          try { const data=JSON.parse(raw);if(!data||!data.campaigns||!data.characters||!data.turns)throw Error('Invalid store');return data; } catch (_) {throw Error('Local save could not be read. Existing data was not overwritten.');}
         }
-        const seed = buildTaeDBlackSeed();
-        safeStorageSet(PREVIEW_STORE_KEY, JSON.stringify(seed));
-        return seed;
+        return {campaigns:{},characters:{},turns:{},portraits:{}};
       }
 
       function writeStore(data) {
@@ -4506,191 +4280,6 @@ alter table portraits disable row level security;`;
     }
 
     /* Pre-loaded from OP_Isekai_Relational_DB — Turn 73 (Tae D. Black) */
-    function buildTaeDBlackSeed() {
-      const cid = 'op-tae-d-black';
-      const state = {
-        world: 'One Piece',
-        preset: 'one-piece',
-        currencyLabel: 'Berries',
-        bountyLabel: 'Marine Bounty',
-        powerLabel: 'Haki & Combat Style',
-        narratorLength: 'standard',
-        standingRules: 'Strictly isolated One Piece Isekai campaign (1522 SCC, weeks before Luffy departs). Respect strict NPC fog-of-war (e.g., Tashigi is unaware of Black Tide bounty/crew operations). Combat philosophy: Option A = MMA fists & feet (default); Option B = Kuro-Arashi iaido draw-strike.',
-        runningSummary: 'Tae D. Black (18yo MMA prodigy reincarnated via Big ROB under Option B — Raw Monster) arrived in Loguetown weeks before Luffy\'s departure, acquired the Great Grade katana Kuro-Arashi, formed the Black Tide Hunters with Elena Vance, Sora Kael, Kira Vane, and Seraphina Ashford aboard their Breath-Dial schooner-brigantine flagship, gifted Tashigi the Ryo Wazamono Hana-Shigure on their balcony date, captured Saw-Tooth Borin (7.8M) and Gale-Force Torin (8.6M) in the brig, and leaped aboard Black-Powder Krell\'s Cinder Barrage to slice both iron deck-mortars without igniting the powder kegs.',
-        chronicle: [
-          { turn: 73, text: 'Tae leaped aboard Cinder Barrage and sliced both heavy iron deck-mortars cleanly with Armament-coated Kuro-Arashi without igniting powder kegs, confronting Black-Powder Krell (11.4M) and ~15 crewmen.' }
-        ],
-        turnCount: 73,
-        time: { day: 5, timeOfDay: '3:56 PM', location: 'Cinder Barrage Cove, Gecko Archipelago' },
-        present: ['black-powder-krell'],
-        pc: {
-          name: 'Tae D. Black',
-          age: '18',
-          look: '5\'11", melanated, dense muscle definition, Kodak-like black globbed hair, hazel eyes; midnight-silk captain\'s haori over obsidian combat vest',
-          powers: 'Option B Raw Monster | Will of D. | No Devil Fruit | Armament Haki (Hardened Beginner+ — Snap-Hardening, Switch-Coating, 50-Yard Flying Slash) | Observation & Conqueror\'s Haki (Flickering Beginner)',
-          background: '18yo undefeated MMA prodigy transmigrated into 1522 SCC East Blue via Big ROB bargain. Captain of the Black Tide Hunters.',
-          goals: 'Capture East Blue bounties, master all three Haki forms, and sail into the Grand Line with Black Tide.',
-          tagline: 'Captain of Black Tide Hunters · 1522 SCC',
-          level: 12,
-          xp: 180,
-          hp: 540,
-          maxHp: 540,
-          stamina: 420,
-          maxStamina: 485,
-          energy: 250,
-          maxEnergy: 280,
-          money: 9522000,
-          bounty: '0 Berries (Clean Slate)',
-          abilityPoints: 3,
-          attributePoints: 1,
-          attributes: {
-            Strength: 22,
-            Agility: 23,
-            Endurance: 20,
-            Intelligence: 18,
-            Perception: 21,
-            Willpower: 24
-          },
-          abilities: [
-            { name: 'Option A — Raw MMA', desc: 'Default unarmed pressure combining elite boxing, knees, elbows, and takedowns backed by monster physicals.' },
-            { name: 'Option B — Kuro-Arashi Draw-Strike', desc: 'Tashigi-trained Meito iaido draw-cut capable of launching a 50-yard Armament-backed flying slash crescent at high stamina cost.' },
-            { name: 'Armament Switch-Coating', desc: 'Rapidly snap-harden fists or Kuro-Arashi on impact to conserve Haki stamina.' },
-            { name: 'Conqueror\'s Wave (Flickering)', desc: 'Conscious burst of Haoshoku Haki pressure capable of staggering weak-willed fodder.' }
-          ],
-          unlearnedAbilities: [],
-          skills: [
-            { name: 'MMA & Unarmed Combat', level: 8, xp: 45 },
-            { name: 'Meito Iaido Swordsmanship', level: 6, xp: 30 },
-            { name: 'Armament Haki', level: 5, xp: 62 },
-            { name: 'Observation Haki', level: 3, xp: 24 },
-            { name: 'Conqueror\'s Haki', level: 2, xp: 18 }
-          ],
-          items: [
-            { name: 'Kuro-Arashi (O Wazamono)', qty: 1, note: 'Verified Great Grade katana in matte black lacquer scabbard' },
-            { name: 'Black Tide Flagship', qty: 1, note: 'Adam-grade ironwood schooner-brigantine with twin stern Breath Dials; Borin (7.8M) & Torin (8.6M) secured in brig' },
-            { name: 'Wanted Poster: Black-Powder Krell', qty: 1, note: '11,400,000 Berries — Gecko Archipelago' },
-            { name: 'Spare Breath Dial & Tone Dial', qty: 2, note: 'Stored aboard Black Tide' }
-          ],
-          titles: ['Captain of Black Tide Hunters', 'Will of D.']
-        }
-      };
-
-      const npcs = [
-        {
-          id: 'elena-vance',
-          name: 'Elena Vance',
-          aliases: ['Elena'],
-          role: 'First Mate — Black Tide Hunters',
-          look: 'Wielding Kurogane twin short-blades in Yonko-grade Black Tide uniform',
-          status: 'alive',
-          health: 100,
-          relation: 'Loyal First Mate',
-          inParty: true,
-          memories: [
-            { turn: 73, text: 'Holding station aboard Black Tide 25 yards away, overseeing the secured brig (Borin & Torin) and watching Tae board Cinder Barrage.' }
-          ]
-        },
-        {
-          id: 'sora-kael',
-          name: 'Sora Kael',
-          aliases: ['Sora'],
-          role: 'Navigator — Black Tide Hunters',
-          look: 'Carrying Aether-Glass Grand Line sextant & brass storm-chronometer',
-          status: 'alive',
-          health: 100,
-          relation: 'Trusted Navigator',
-          inParty: true,
-          memories: [
-            { turn: 73, text: 'Holding station at the helm of Black Tide 25 yards off Cinder Barrage, ready to maneuver on Tae\'s signal.' }
-          ]
-        },
-        {
-          id: 'kira-vane',
-          name: 'Kira Vane',
-          aliases: ['Kira'],
-          role: 'Shipwright — Black Tide Hunters',
-          look: 'Black Tide uniform, tool rig, overseeing Breath-Dial stern thrusters',
-          status: 'alive',
-          health: 100,
-          relation: 'Trusted Shipwright',
-          inParty: true,
-          memories: [
-            { turn: 73, text: 'Monitoring hull integrity and the stern Breath-Dial thruster housings aboard Black Tide during the cove engagement.' }
-          ]
-        },
-        {
-          id: 'seraphina-ashford',
-          name: 'Seraphina Ashford',
-          aliases: ['Seraphina'],
-          role: 'Chef & Quartermaster — Black Tide Hunters',
-          look: 'Black Tide uniform, Flame Dial galley specialist',
-          status: 'alive',
-          health: 100,
-          relation: 'Trusted Crew',
-          inParty: true,
-          memories: [
-            { turn: 73, text: 'Standing ready aboard Black Tide while Tae confronts Black-Powder Krell on the enemy deck.' }
-          ]
-        },
-        {
-          id: 'black-powder-krell',
-          name: '"Black-Powder" Krell',
-          aliases: ['Krell', 'Black-Powder Krell'],
-          role: 'Captain of Cinder Barrage (11.4M Berry Bounty)',
-          look: 'Armed with brass blunderbuss-launcher and grenade bandolier',
-          status: 'alive',
-          health: 100,
-          relation: 'Hostile Target',
-          inParty: false,
-          memories: [
-            { turn: 73, text: 'Watched in shock as Tae D. Black leaped onto Cinder Barrage and cleanly sliced both heavy iron deck-mortars without igniting a single powder keg.' }
-          ]
-        },
-        {
-          id: 'tashigi',
-          name: 'Tashigi',
-          aliases: [],
-          role: 'Marine — Loguetown Garrison (Captain Smoker\'s Division)',
-          look: 'Navy coat, glasses, treasuring the Ryo Wazamono Hana-Shigure',
-          status: 'alive',
-          health: 100,
-          relation: 'Romantically Committed (Fog of War: Unaware of Black Tide)',
-          inParty: false,
-          memories: [
-            { turn: 55, text: 'Confirmed our private balcony dinner at The Moonlit Pearl and the Hana-Shigure gift counted as our first date; strictly unaware of Black Tide\'s crew or bounty operations.' }
-          ]
-        }
-      ];
-
-      const turns = [
-        {
-          id: 'op-tae-turn-73',
-          turnNumber: 73,
-          mode: 'opening',
-          playerInput: '',
-          prose: 'The twin iron deck-mortars of the Cinder Barrage split cleanly in half and slid apart with a dull metallic groan, not a single spark touching the black-powder kegs stacked behind them.\n\nTwenty-five yards across the cove\'s dark chop, Black Tide held steady under Sora\'s hand at the helm while Elena, Kira, and Seraphina watched from the rail. Around you on the splintered enemy deck, fifteen pirates froze with matchlocks half-raised.\n\n"Black-Powder" Krell—eleven point four million Berries on his head—shoved two deckhands aside, hoisting his brass blunderbuss-launcher as his hand brushed the grenade bandolier across his chest. "Who the hell are you," Krell snarled, eyes locked on the dark Armament sheen fading along Kuro-Arashi\'s edge, "and who sent you into my cove?"',
-          statePatch: null,
-          events: { deltas: [], levelUps: [], skillUpdates: [], newAbilities: [], items: [], titles: [] },
-          snapshot: null
-        }
-      ];
-
-      return {
-        campaigns: {
-          [cid]: {
-            id: cid,
-            world: 'One Piece',
-            title: 'Tae D. Black — One Piece (Turn 73)',
-            state,
-            updated_at: new Date().toISOString()
-          }
-        },
-        characters: { [cid]: npcs },
-        turns: { [cid]: turns },
-        portraits: {}
-      };
-    }
-
     /* =========================================================================
        MULTI-PROVIDER STREAMING AI CLIENTS (Gemini Free Tier, OpenRouter, OpenAI)
        ========================================================================= */
@@ -5296,6 +4885,41 @@ alter table portraits disable row level security;`;
         return `<div class="vital-cell"><div class="vital-label"><span>${label}</span><span>${escapeHtml(formatNumber(v||0))}/${escapeHtml(formatNumber(max||0))}</span></div><div class="vital-track" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}"><div class="vital-fill" style="width:${percent}%"></div></div></div>`;
       }).join('');
     }
+
+    function openNarratorPlaytest(){
+      if(App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
+      const s={...App.settings},provider=s.aiProvider;
+      if(!['gemini','openrouter','openai','custom'].includes(provider)){openModal('Narrator QA','<div class="field-hint">Configure a live AI provider first.</div>');return;}
+      const model=({gemini:s.geminiModel,openrouter:s.openrouterModel,openai:s.openaiModel,custom:s.customModel})[provider]||'';
+      openModal('Disposable narrator playtest',`
+        <div class="field-hint">Fictional test campaign only. No campaign writes or existing campaign data sent. Requests may use quota or incur charges. Exact model, no fallback or retry.</div>
+        <label for="qaPreset" class="field-label">Universe</label><select id="qaPreset" class="select-input">${Object.entries(RPGEngine.WORLD_PRESETS).filter(([id])=>id!=='custom').map(([id,p])=>`<option value="${escapeHtml(id)}">${escapeHtml(p.label)}</option>`).join('')}</select>
+        <label for="qaModel" class="field-label">Exact model ID · ${escapeHtml(provider)}</label><input id="qaModel" class="text-input" value="${escapeHtml(model)}">
+        <label for="qaCount" class="field-label">Moves plus opening</label><select id="qaCount" class="select-input"><option value="1">1 move (2 calls)</option><option value="5">5 moves (6 calls)</option><option value="10">10 moves (11 calls)</option></select>
+        <button id="qaStart" class="action-pill-btn primary">Run test (uses API quota)</button> <button id="qaStop" class="action-pill-btn" disabled>Stop</button>
+        <div id="qaProgress" class="field-hint" aria-live="polite"></div><button id="qaDownload" class="action-pill-btn" disabled>Download report</button>
+      `);
+      let report=null,controller=null;
+      const start=$('qaStart'),stop=$('qaStop'),progress=$('qaProgress'),download=$('qaDownload');
+      stop.onclick=()=>controller?.abort();
+      download.onclick=()=>{if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='chronicle-narrator-qa.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+      start.onclick=async()=>{
+        if(controller)return;
+        const model=$('qaModel').value.trim(),preset=$('qaPreset').value,count=Number($('qaCount').value);
+        const key=({gemini:s.geminiKey,openrouter:s.openrouterKey,openai:s.openaiKey,custom:s.customKey})[provider];
+        const endpoint=({openrouter:'https://openrouter.ai/api/v1/chat/completions',openai:'https://api.openai.com/v1/chat/completions',custom:s.customEndpoint})[provider];
+        if(!key||!model||model==='auto'||(provider==='custom'&&!/^https:\/\//i.test(endpoint||''))){progress.textContent='Configure a key, exact model and HTTPS endpoint if custom.';return;}
+        controller=new AbortController();start.disabled=true;stop.disabled=false;download.disabled=true;report=null;progress.textContent='Generating opening...';
+        const observer=new MutationObserver(()=>{if(!start.isConnected||!$('modalBackdrop').classList.contains('open'))controller?.abort();});
+        observer.observe($('modalBackdrop'),{attributes:true,childList:true,subtree:true,attributeFilter:['class']});
+        try{
+          report=await RPGEngine.runNarratorPlaytest({preset,count,signal:controller.signal,generate:({messages,signal})=>provider==='gemini'?streamGeminiSingle({apiKey:key,modelId:model,messages,signal}):streamOpenAICompatible({endpoint,apiKey:key,model,messages,signal}),onProgress:p=>{progress.textContent=p.completedMoves+'/'+count+' moves · '+p.calls+' calls · '+p.issues+' issues';}});
+          report.provider=provider;report.model=model;progress.textContent=report.status+' · '+report.completedMoves+'/'+count+' moves · '+report.calls+' calls · '+report.issues.length+' issues. Download report for review.';download.disabled=false;
+        }catch(err){progress.textContent='Test could not finish. No campaign data changed.';}
+        finally{observer.disconnect();controller=null;start.disabled=false;stop.disabled=true;}
+      };
+    }
+
     function openRulebook(preset){
       const r=RPGEngine.universeRulebook(preset||App.campaign?.state?.preset||'custom');
       const section=(title,items)=>'<div class="section-label">'+escapeHtml(title)+'</div>'+items.map(x=>'<div class="tray-item"><div class="tray-item-sub">'+escapeHtml(x)+'</div></div>').join('');
@@ -5871,6 +5495,7 @@ alter table portraits disable row level security;`;
             <span style="color:var(--text-secondary)">&rsaquo;</span>
           </button>
             <button class="menu-btn" data-menu-action="tactical">Tactical exchange</button>
+          <button class="menu-btn" data-menu-action="narrator-qa"><span>Disposable narrator QA</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="journal"><span>Adventure journal</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="rulebook"><span>Universe rulebook</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
@@ -6056,23 +5681,10 @@ alter table portraits disable row level security;`;
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="action-pill-btn primary" id="saveSettingsBtn">Save Settings</button>
           <button class="action-pill-btn" id="testBackendBtn">Test Backend</button>
+          <button class="action-pill-btn" id="openNarratorQaBtn">Narrator QA (saved settings)</button>
         </div>
 
-        <div>
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-            <span class="section-label" style="margin:0;">Google Apps Script Backend (Code.gs)</span>
-            <button class="action-pill-btn primary" style="padding:4px 10px;font-size:12px;" id="copyAppsScriptBtn">Copy Apps Script</button>
-          </div>
-          <div class="sql-box">${escapeHtml(APPS_SCRIPT_CODE)}</div>
-        </div>
-
-        <div>
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-            <span class="section-label" style="margin:0;">Optional: Supabase SQL Setup</span>
-            <button class="action-pill-btn" style="padding:4px 10px;font-size:12px;" id="copySqlBtn">Copy SQL</button>
-          </div>
-          <div class="sql-box">${escapeHtml(SUPABASE_SQL)}</div>
-        </div>
+        <div class="tray-item"><div class="section-label">Safe backend setup</div><div class="field-hint">For new test deployments use version-matched backend/Code.gs and backend/README.md. Never replace a live Apps Script or disable database access controls to test. Existing legacy configurations are not changed here.</div></div>
       `);
     }
 
@@ -6241,7 +5853,7 @@ alter table portraits disable row level security;`;
     function updateConnectionBanner() {
       const s = App.settings;
       if (s.storageMode === 'gdrive' && !s.appsScriptUrl) {
-        setBanner('warn', 'Tae D. Black Turn 73 loaded locally — paste your Google Apps Script URL in Settings to live-sync Drive.', 'Setup Drive', openSettingsModal);
+        setBanner('warn', 'Using local storage until a Google Apps Script URL is configured.', 'Setup Drive', openSettingsModal);
       } else if (s.storageMode === 'supabase' && (!s.supabaseUrl || !s.supabaseAnonKey)) {
         setBanner('warn', 'Supabase selected — add your URL & Anon Key in Settings.', 'Settings', openSettingsModal);
       } else if (s.aiProvider === 'bridge') {
@@ -6870,26 +6482,6 @@ alter table portraits disable row level security;`;
       }
     }
 
-    async function pushTaeSeedToRemoteBackend() {
-      if (!App.db.isRemote) {
-        showToast('Save a Google Apps Script URL or Supabase config first.', 'error');
-        return;
-      }
-      try {
-        const seed = buildTaeDBlackSeed();
-        const cid = 'op-tae-d-black';
-        await App.db.upsertCampaign(seed.campaigns[cid]);
-        await App.db.upsertNpcs(cid, seed.characters[cid]);
-        await App.db.insertTurn(cid, seed.turns[cid][0]);
-        App.campaigns = await App.db.listCampaigns();
-        await loadCampaign(cid);
-        closeModal();
-        showToast('Tae D. Black Turn 73 pushed to ' + App.db.backendLabel + '!', 'success');
-      } catch (err) {
-        showToast('Push failed: ' + err.message, 'error');
-      }
-    }
-
     function openArchiveSearch() {
       if (!App.campaign) return;
       openModal('Campaign Archive', `
@@ -7341,6 +6933,7 @@ alter table portraits disable row level security;`;
         else if (a === 'settings') openSettingsModal();
         else if (a === 'export-md') { closeModal(); exportStoryMarkdown(); }
         else if (a === 'archive-search') openArchiveSearch();
+        else if (a === 'narrator-qa') openNarratorPlaytest();
         else if (a === 'journal') openCampaignOverview();
         else if (a === 'rulebook') openRulebook();
         else if (a === 'character-directory') openCharacterDirectory();
@@ -7493,18 +7086,7 @@ alter table portraits disable row level security;`;
         return;
       }
 
-      if (e.target.id === 'copyAppsScriptBtn') {
-        await copyTextFallback(APPS_SCRIPT_CODE);
-        showToast('Apps Script (Code.gs) copied to clipboard!', 'success');
-        return;
-      }
-
-      if (e.target.id === 'copySqlBtn') {
-        await copyTextFallback(SUPABASE_SQL);
-        showToast('Supabase SQL copied to clipboard.', 'success');
-        return;
-      }
-
+      if(e.target.id==='openNarratorQaBtn'){openNarratorPlaytest();return;}
       const pinBtn = e.target.closest('[data-pin-npc]');
       if (pinBtn && App.campaign) {
         const npcId = pinBtn.dataset.pinNpc;
