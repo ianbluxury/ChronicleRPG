@@ -15,6 +15,12 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.8 — Persistent NPC intelligence
+- Optional NPC intelligence records: personality, ambitions, fears, independent activity and location, bounded trust/respect/affection/rivalry/suspicion deltas, independent skill training with daily caps, stable initial combat ratings. No changes to legacy NPCs unless a valid update arrives.
+- Structured NPC knowledge ledger with explicit fact IDs and provenance: scene witness, documented own activity, or transfer from a present NPC with a matching prior fact. Duplicates and unsupported transfers rejected; generic legacy prose memories still depend on the narrator. No external AI call or background execution.
+- Relevant intelligence injected into the narrator prompt; NPC profile UI displays social values, training and recorded knowledge. Both browser and staged backend validators accept and validate optional extensions.
+- 12 targeted tests on extracted engine, browser/backend syntax passed. No real AI gameplay or migration. Combat ratings are initial profile data only, not a combat resolver. Existing Supabase adapter does not yet persist these optional fields; Drive/local are primary.
+
 ## Checkpoint 2.0.0-dev.7 — Consistent load and integrated regression
 - Added protocol-2 getBundle and browser adapter negotiation; a single locked read loads campaign, NPCs, turns and portraits coherently rather than four independent remote calls. Legacy loads retain original behavior.
 - 10 end-to-end tests ran the committed candidate's actual client and Apps Script request handler against in-memory simulated Google services: auth, opening, injected batch failure, exact retry, manual state edit, memory pins, prose edits, portraits, undo and scoped delete. Real Google API behavior, quota, CORS, mobile browser and AI responses remain unverified. No real campaign data used.

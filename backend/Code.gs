@@ -30,6 +30,16 @@ function validatePatch(patch, currentDay = 1, opening = false) {
         arr('factions',v=>obj(v)&&str(v.name));
         arr('quests',v=>obj(v)&&str(v.title)&&(v.dueDay==null||num(v.dueDay,1,100000))&&(v.type==null||['quest','clock'].includes(v.type))&&(v.status==null||['active','completed','failed'].includes(v.status)));
         arr('witnesses',safeId);
+        const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
+        const socialKeys=['trust','respect','affection','rivalry','suspicion'];
+        const combatKeys=['power','speed','technique','defense','perception'];
+        for(const n of patch.npcs){
+          check(n.profile,v=>allowedKeys(v,['personality','ambition','fear','location','activity'],x=>str(x)&&x.length<=600),'NPC profile');
+          check(n.socialDelta,v=>allowedKeys(v,socialKeys,x=>num(x,-15,15)),'NPC social delta');
+          check(n.combatProfile,v=>allowedKeys(v,combatKeys,x=>num(x,1,1000))&&combatKeys.every(k=>Object.prototype.hasOwnProperty.call(v,k)),'NPC combat profile');
+          check(n.training,v=>obj(v)&&str(v.discipline)&&v.discipline.length<=120&&num(v.xp,0,100),'NPC training');
+        }
+        arr('knowledge',v=>obj(v)&&safeId(v.npcId)&&str(v.id)&&v.id.length<=160&&str(v.text)&&v.text.length<=600&&['witness','communication','self'].includes(v.source)&&(v.source!=='communication'||safeId(v.sourceId)));
         return patch;
       }
 const TABLES=['App_Campaigns','App_Characters','App_Turns','App_Portraits'];
