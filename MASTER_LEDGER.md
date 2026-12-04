@@ -15,6 +15,11 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.17 — Setting reference rulebooks
+- Added seven curated setting guides plus original-world fallback. Power limitations, institutions, relative arc anchors and selected character voices enter opening and turn prompts; menu exposes the reference. Explicit campaign divergence wins over baseline. Replaced forced canon cameo directive with era/location/agency-aware appearances.
+- Sources listed per guide (publisher/official where available, One Piece community arc index). Guide text is original design guidance informed by general canon knowledge, not an exhaustive verified character/age/location database; exact lore and live narrator compliance still need checking. No campaign data included.
+- 12 targeted tests and script compilation passed. No deployment or live AI calls.
+
 ## Checkpoint 2.0.0-dev.16 — Restore campaign copies
 - Import version-1 campaign JSON into a new ID, never overwrite the original. Validate campaign identity, latest turn, contiguous available history, NPC IDs, rollback snapshots, unsafe object properties, and raster portrait data URLs. Preserve existing shared portraits. Local single-write restore and staged Drive single-batch restore, no legacy/Supabase restore.
 - Restore preview and explicit confirmation in home/menu. Compact rollback works in local restore. Restrict portrait rendering to safe raster data URLs. 13 targeted tests passed; browser/backend compile.

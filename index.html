@@ -1830,6 +1830,276 @@
         'star-wars':[['force-control','Force control'],['lightsaber','Lightsaber technique'],['discipline','Force discipline'],['special','Specialized Force techniques']],
         'custom':[['foundation','Core power control'],['combat','Combat discipline'],['special','Specialized abilities']]
       };
+      const RULEBOOK_VERSION='1.0';
+      const RULEBOOKS={
+  "one-piece": {
+    "title": "Grand Line Field Guide",
+    "source": [
+      "https://onepiece.fandom.com/wiki/Story_Arcs",
+      "https://www.viz.com/one-piece"
+    ],
+    "power": [
+      "Devil Fruit powers have individual limits; distinguish Paramecia, Zoan and Logia. Immersion in water weakens users and seastone restricts them; do not treat ordinary rain as seawater immersion.",
+      "Observation concerns sensing and prediction, Armament reinforcement and contact with otherwise intangible bodies, Conqueror's rare innate potential. Advanced applications require separate established mastery.",
+      "Sword technique, physical conditioning, weapons, environment and Haki interact. Bounty measures perceived threat, not a direct power rating."
+    ],
+    "world": [
+      "Four Blues, Grand Line and New World require believable navigation, supplies, weather and travel. Log Pose navigation differs from ordinary compasses.",
+      "Marines, World Government, pirates and Revolutionary Army have separate chains of command and intelligence. Warlord status depends on era.",
+      "Crew recruitment requires character agency; distinguish navigator, doctor, shipwright and other specialties. Track ship condition and supplies when relevant."
+    ],
+    "eras": [
+      "East Blue",
+      "Alabasta",
+      "Sky Island",
+      "Water Seven / Enies Lobby",
+      "Thriller Bark",
+      "Summit War",
+      "Post-timeskip New World"
+    ],
+    "cast": [
+      "Luffy: direct, freedom-driven, loyal; not a strategic lecturer.",
+      "Zoro: terse, disciplined, competitive; values promises and swordsmanship.",
+      "Nami: pragmatic, navigationally skilled; protects her crew.",
+      "Robin: observant, restrained, curious; knowledge depends on her history.",
+      "Smoker: independent sense of justice, suspicious of pirates; not omniscient."
+    ]
+  },
+  "naruto": {
+    "title": "Shinobi Field Manual",
+    "source": [
+      "https://naruto-official.com/en/anime/naruto1/list/01_248",
+      "https://naruto-official.com/en/"
+    ],
+    "power": [
+      "Distinguish chakra reserves, control, nature and shape manipulation. Large reserves do not imply mastery.",
+      "Ninjutsu, taijutsu and genjutsu require different training and counters; genjutsu is not universal mind control.",
+      "Kekkei genkai and dōjutsu require established heritage, acquisition or a player-approved original premise. Do not award them by XP.",
+      "Summoning contracts, forbidden techniques and transformations require their own prerequisites and consequences."
+    ],
+    "world": [
+      "Academy, genin, chūnin and jōnin are institutional ranks; strength and rank can differ. Missions have distinct objectives and authority.",
+      "Hidden villages, clans, daimyō and intelligence networks have conflicting interests. Secret missions require plausible disclosure.",
+      "Track mission assignments, travel, injury, chakra recovery and village reaction. Do not force a tournament or team assignment outside the era."
+    ],
+    "eras": [
+      "Academy / graduation",
+      "Land of Waves",
+      "Chūnin Exams",
+      "Konoha Crush",
+      "Search for Tsunade",
+      "Sasuke Retrieval",
+      "Shippuden",
+      "Fourth Shinobi World War"
+    ],
+    "cast": [
+      "Naruto: impulsive, persistent, seeks recognition and bonds.",
+      "Sasuke: focused, guarded, driven by personal history; motives evolve with era.",
+      "Kakashi: observant, understated, tests teamwork.",
+      "Iruka: responsible teacher, protective of students.",
+      "Shikamaru: analytical, reluctant to waste effort, loyal under pressure."
+    ]
+  },
+  "hunter-x-hunter": {
+    "title": "Hunter's Nen Handbook",
+    "source": [
+      "https://www.viz.com/hunter-x-hunter",
+      "https://www.viz.com/manga-books/manga/hunter-x-hunter-volume-7/product/783"
+    ],
+    "power": [
+      "Ten, Zetsu, Ren and Hatsu are foundational concepts; distinguish concealment, aura defense, output and expression.",
+      "Nen affinity matters: Enhancement, Emission, Transmutation, Conjuration, Manipulation and Specialization are distinct. Do not grant all categories equal aptitude.",
+      "Conditions and vows constrain abilities; benefits depend on credible risk and restrictions. Gyo, In, En, Shu, Ko, Ken and Ryu require relevant training.",
+      "Aura, deception, matchup, preparation and technique matter more than a universal numeric power scale."
+    ],
+    "world": [
+      "Hunter licensing and Nen education are distinct achievements; do not grant a license merely because a character is strong.",
+      "Hunter Association, mafia, Phantom Troupe and other groups have separate interests and access to information.",
+      "Exams and games follow established scenario rules; track participants, deadlines and valid win conditions."
+    ],
+    "eras": [
+      "Hunter Exam",
+      "Zoldyck family",
+      "Heavens Arena",
+      "Yorknew City",
+      "Greed Island",
+      "Chimera Ant",
+      "Election",
+      "Succession Contest"
+    ],
+    "cast": [
+      "Gon: curious, direct, determined; can be morally complicated.",
+      "Killua: perceptive, cautious, competitive; carries family conditioning.",
+      "Kurapika: composed and focused on clan-related goals.",
+      "Leorio: outspoken, compassionate, driven by medical aspirations.",
+      "Hisoka: self-interested, drawn to challenging opponents; not automatically friendly."
+    ]
+  },
+  "fairy-tail": {
+    "title": "Fiore Guild Compendium",
+    "source": [
+      "https://kodansha.us/series/fairy-tail/",
+      "https://kodansha.us/series/fairy-tail/volume-1/"
+    ],
+    "power": [
+      "Differentiate magic reserves, control and individual spell systems. Caster and holder magic have distinct dependencies.",
+      "Dragon Slayer, Celestial Spirit and other specialized magic have particular costs and conditions. Do not confer new magic families without established learning or origin.",
+      "Magic exhaustion, injuries and recovery remain meaningful. Emotional moments do not automatically erase power gaps.",
+      "Custom magic such as causality manipulation needs explicit scope, costs, counters and limits; preserve established protagonist exceptions."
+    ],
+    "world": [
+      "Guild membership, job eligibility, S-Class status and Wizard Saint recognition are separate from combat strength.",
+      "Fiore's guilds and Magic Council respond to verified events, missions, damage and jurisdiction. Track payment and responsibility.",
+      "Magnolia and the guild hall support ordinary social life and downtime; do not turn every conversation into a crisis."
+    ],
+    "eras": [
+      "Early guild adventures / X784",
+      "Galuna Island",
+      "Phantom Lord",
+      "Tower of Heaven",
+      "Battle of Fairy Tail",
+      "Oración Seis",
+      "Edolas",
+      "Tenrou Island",
+      "Grand Magic Games",
+      "Tartaros",
+      "Alvarez",
+      "100 Years Quest"
+    ],
+    "cast": [
+      "Lucy: observant, expressive, independent, values her spirits.",
+      "Natsu: impulsive, fiercely loyal, enthusiastic about challenges; motion sickness matters where applicable.",
+      "Happy: playful, loyal, comments on situations without knowing private thoughts.",
+      "Erza: disciplined, formidable, protective, sometimes unexpectedly earnest.",
+      "Gray: competitive, outwardly cool, loyal to guildmates."
+    ]
+  },
+  "bleach": {
+    "title": "Soul Society Codex",
+    "source": [
+      "https://bleach-anime.com/en/character/",
+      "https://bleach-anime.com/en/story/story-1st.html"
+    ],
+    "power": [
+      "Distinguish Reiryoku reserves from Reiatsu expression. Spiritual pressure, skill and matchup interact.",
+      "Zanpakutō bond, Shikai and Bankai require individual established development; do not grant releases merely for level gains.",
+      "Zanjutsu, Hohō, Hakuda and Kidō are separate disciplines. Quincy, Hollow and Fullbringer powers are not interchangeable.",
+      "Respect spiritual bodies, soul balance, realm-specific conditions and individual ability limits."
+    ],
+    "world": [
+      "World of the Living, Soul Society and Hueco Mundo require appropriate means of passage.",
+      "Gotei 13 divisions, Central 46, Quincy factions and other institutions have different authority; status changes with era.",
+      "Track purification, injuries, spiritual detection and access to restricted knowledge."
+    ],
+    "eras": [
+      "Substitute Soul Reaper",
+      "Soul Society rescue",
+      "Arrancar / Hueco Mundo",
+      "Fake Karakura Town",
+      "Lost Agent",
+      "Thousand-Year Blood War"
+    ],
+    "cast": [
+      "Ichigo: protective, blunt, reluctant to abandon others.",
+      "Rukia: disciplined, direct, dry humor.",
+      "Renji: proud, competitive, loyal.",
+      "Byakuya: restrained, formal, shaped by duty and personal history.",
+      "Urahara: playful exterior, strategic and secretive; does not disclose everything."
+    ]
+  },
+  "dragon-ball": {
+    "title": "Martial Arts and Ki Manual",
+    "source": [
+      "https://en.dragon-ball-official.com/news/01_4584.html",
+      "https://en.dragon-ball-official.com/news/01_4424.html"
+    ],
+    "power": [
+      "Ki control, sensing, martial technique, endurance and output are separate capabilities. Suppression can obscure strength.",
+      "Species and training determine transformation eligibility; maintain distinct forms, strain and mastery.",
+      "Training and recovery take time. Do not manufacture equal opponents or universal power multipliers.",
+      "Dragon Balls, fusion and special techniques have continuity-specific limitations; do not use them as automatic escape routes."
+    ],
+    "world": [
+      "Earth, other planets and divine realms need plausible travel or established techniques.",
+      "Tournament rules, martial schools, Saiyan history and divine hierarchies depend on era.",
+      "Preserve consequences and distinguish resurrection eligibility from certainty."
+    ],
+    "eras": [
+      "Early Dragon Ball",
+      "Red Ribbon",
+      "King Piccolo",
+      "Saiyan",
+      "Namek / Frieza",
+      "Androids / Cell",
+      "Majin Buu",
+      "Battle of Gods",
+      "Later Super arcs"
+    ],
+    "cast": [
+      "Goku: loves training and worthy challenges, cares for friends.",
+      "Vegeta: proud, competitive, disciplined; relationships evolve.",
+      "Piccolo: strategic, reserved, increasingly protective.",
+      "Bulma: inventive, assertive, practical.",
+      "Gohan: scholarly and compassionate; motivation differs from Goku."
+    ]
+  },
+  "star-wars": {
+    "title": "Galactic Continuity Guide",
+    "source": [
+      "https://www.starwars.com/databank/the-force",
+      "https://www.starwars.com/databank/jedi-order",
+      "https://www.starwars.com/databank/sith"
+    ],
+    "power": [
+      "Force sensitivity, training, concentration, discipline and physical skill are distinct. Do not reduce all outcomes to midi-chlorian count.",
+      "Force techniques require established capability and context. Mind influence is not automatic against every target.",
+      "Lightsaber combat depends on timing, reach, terrain, discipline and individual training; crystal and construction details depend on continuity.",
+      "Dark side choices have personal consequences; do not force moral alignment or override player agency."
+    ],
+    "world": [
+      "Choose canon or Legends explicitly; avoid mixing institutions and historical events from incompatible continuities.",
+      "Jedi, Sith, Republic, Empire and other factions have era-specific authority, intelligence and agendas.",
+      "Hyperspace travel, ships, credits, local law and communication need believable constraints."
+    ],
+    "eras": [
+      "Old Republic (Legends where applicable)",
+      "High Republic",
+      "Fall of the Republic",
+      "Imperial era",
+      "Galactic Civil War",
+      "New Republic",
+      "First Order"
+    ],
+    "cast": [
+      "Obi-Wan: disciplined, dry humor, duty-oriented.",
+      "Anakin: passionate, talented, conflicted; era changes his loyalties.",
+      "Yoda: reflective, patient, values discipline.",
+      "Ahsoka: independent, perceptive, compassionate; status varies by era.",
+      "Palpatine: calculating, manipulative, conceals motives."
+    ]
+  },
+  "custom": {
+    "title": "Original World Guide",
+    "source": [],
+    "power": [
+      "Preserve player-established powers, limitations, costs and training prerequisites. Do not import mechanics from unrelated settings."
+    ],
+    "world": [
+      "Create consistent geography, organizations and economy. Record events with causes; retain character agency."
+    ],
+    "eras": [
+      "Player-defined era"
+    ],
+    "cast": [
+      "Original characters require distinct goals, voices and knowledge boundaries."
+    ]
+  }
+};
+      function universeRulebook(preset){return Object.prototype.hasOwnProperty.call(RULEBOOKS,preset)?RULEBOOKS[preset]:RULEBOOKS.custom;}
+      function rulebookPrompt(state){
+        const r=universeRulebook(state.preset);
+        return ['=== SETTING REFERENCE v'+RULEBOOK_VERSION+' — '+r.title+' ===','Player-established campaign facts and explicit alternate-continuity rules override baseline lore. Do not spoil future events or reveal narrator-only facts to characters. Era and cast entries are references, never mandatory appearances or outcomes. Uncertain facts remain uncertain.','Power rules: '+r.power.join(' | '),'World rules: '+r.world.join(' | '),'Relative era anchors (not exact dates): '+r.eras.join(' → '),'Character voice references, only if relevant and era-appropriate: '+r.cast.join(' | ')].join('\n');
+      }
       const TRACK_STAGES=['Foundation','Practiced','Proficient','Advanced','Mastered'];
       function trackDefinitions(state){return UNIVERSE_TRACKS[state.preset]||UNIVERSE_TRACKS.custom;}
       function applyUniverseProgress(state,patch,turn,events){
@@ -3072,6 +3342,7 @@
           ...NARRATOR_RULES.map((r, i) => `${i + 1}. ${r}`),
           globalBlock,
           standingBlock,
+          rulebookPrompt(campaignState),
           `TARGET CHAPTER LENGTH: ${lengthGuide}`,
           '',
           'PROSE & STORYTELLING CRAFT (write like a prestige anime light novel / serialized fiction):',
@@ -3079,7 +3350,7 @@
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext—show emotion through posture, timing, and sharp dialogue rather than generic summaries.',
           '- Cinematic Staging: Anchor action and banter in concrete sensory details (lighting, acoustics, wood creaking, aura pressure, crowd reactions) and end each chapter on a crisp, natural live beat.',
-          '- Living Canon Cast (NO GENERIC EXTRAS): NEVER replace real canon characters with unnamed filler ("a burly mage", "a scarred veteran", "an armored man"). When the protagonist explores a canon location or meets people there, actively introduce appropriate named canon characters from this anime world (and add each newly met character to BOTH "npcs" with a new slug id and "present" so they join the live cast!).',
+          '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
           'TURN OUTPUT PROTOCOL (follow with 100% precision):',
           'Reply in exactly two parts:',
@@ -3316,6 +3587,7 @@
           ...NARRATOR_RULES.map((r, i) => `${i + 1}. ${r}`),
           globalBlock,
           standingBlock,
+          rulebookPrompt(form),
           `TARGET OPENING LENGTH: ${lengthGuide}`,
           '',
           'PROSE & STORYTELLING CRAFT (write like a prestige anime light novel / serialized fiction):',
@@ -3323,7 +3595,7 @@
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext—show emotion through posture, timing, and sharp dialogue rather than generic summaries.',
           '- Cinematic Staging: Anchor action and banter in concrete sensory details (lighting, acoustics, wood creaking, aura pressure, crowd reactions) and end each chapter on a crisp, natural live beat.',
-          '- Living Canon Cast (NO GENERIC EXTRAS): NEVER replace real canon characters with unnamed filler ("a burly mage", "a scarred veteran", "an armored man"). When the protagonist explores a canon location or meets people there, actively introduce appropriate named canon characters from this anime world (and add each newly met character to BOTH "npcs" with a new slug id and "present" so they join the live cast!).',
+          '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
           'OPENING OUTPUT PROTOCOL:',
           '(a) Write the opening chapter as plain prose with blank-line paragraphs. No headings, no bullet points, no option lists, never "What do you do?". Openings NEVER force conflict.',
@@ -3381,6 +3653,7 @@
         DEFAULT_GLOBAL_RULES,
         NARRATOR_RULES,
         WORLD_PRESETS,
+        universeRulebook, rulebookPrompt, RULEBOOK_VERSION,
         trackDefinitions, TRACK_STAGES, campaignAge, creationProfile, compactCampaignSnapshot, restoreCampaignSnapshot,
         deepClone,
         clamp,
@@ -4954,6 +5227,11 @@ alter table portraits disable row level security;`;
         return `<div class="vital-cell"><div class="vital-label"><span>${label}</span><span>${escapeHtml(formatNumber(v||0))}/${escapeHtml(formatNumber(max||0))}</span></div><div class="vital-track" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}"><div class="vital-fill" style="width:${percent}%"></div></div></div>`;
       }).join('');
     }
+    function openRulebook(preset){
+      const r=RPGEngine.universeRulebook(preset||App.campaign?.state?.preset||'custom');
+      const section=(title,items)=>'<div class="section-label">'+escapeHtml(title)+'</div>'+items.map(x=>'<div class="tray-item"><div class="tray-item-sub">'+escapeHtml(x)+'</div></div>').join('');
+      openModal(r.title,`<div class="field-hint">Reference guide v${RPGEngine.RULEBOOK_VERSION}. Campaign-specific facts take precedence. Contains broad arc names, not forced story events.</div>`+section('Power systems',r.power)+section('World and organizations',r.world)+section('Relative timeline',r.eras)+section('Character voices',r.cast)+section('Reference sources',r.source));
+    }
     function openCharacterDirectory(){
       openModal('Character directory',`
         <label class="field-label" for="directorySearch">Find characters</label>
@@ -5524,6 +5802,7 @@ alter table portraits disable row level security;`;
             <span style="color:var(--text-secondary)">&rsaquo;</span>
           </button>
             <button class="menu-btn" data-menu-action="tactical">Tactical exchange</button>
+          <button class="menu-btn" data-menu-action="rulebook"><span>Universe rulebook</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
             <span>Search Story &amp; NPC Memories</span><span style="color:var(--gold)">&rsaquo;</span>
@@ -6981,6 +7260,7 @@ alter table portraits disable row level security;`;
         else if (a === 'settings') openSettingsModal();
         else if (a === 'export-md') { closeModal(); exportStoryMarkdown(); }
         else if (a === 'archive-search') openArchiveSearch();
+        else if (a === 'rulebook') openRulebook();
         else if (a === 'character-directory') openCharacterDirectory();
         else if (a === 'tactical') openTacticalModal();
         else if (a === 'restore-copy') openRestoreModal();
