@@ -33,6 +33,7 @@ function validatePatch(patch, currentDay = 1, opening = false) {
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
         const socialKeys=['trust','respect','affection','rivalry','suspicion'];
         const combatKeys=['power','speed','technique','defense','perception'];
+        check(patch.pc.combatProfile,v=>allowedKeys(v,combatKeys,x=>num(x,1,1000))&&combatKeys.every(k=>Object.prototype.hasOwnProperty.call(v,k)),'protagonist combat profile');
         for(const n of patch.npcs){
           check(n.profile,v=>allowedKeys(v,['personality','ambition','fear','location','activity'],x=>str(x)&&x.length<=600),'NPC profile');
           check(n.socialDelta,v=>allowedKeys(v,socialKeys,x=>num(x,-15,15)),'NPC social delta');

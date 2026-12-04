@@ -15,6 +15,11 @@
 - Maintain GitHub version control, standalone browser play, and Google Drive data compatibility. Evaluate owner-authenticated hosting if actual private site access is required; no unnecessary infrastructure.
 - Integration checkpoint: main has diverged from the development branch; reconcile upstream changes without discarding either side. Verify on disposable data before migration.
 
+## Checkpoint 2.0.0-dev.9 — Optional tactical combat
+- Added optional strike/guard/evade single-exchange resolution from stable campaign-local combat ratings, current HP/stamina, enemy health and d20. Strong power differences outweigh luck. Engine enforces PC health/stamina and target health changes before committing; the narrator receives the resolved exchange in its prompt. Freeform narrative combat remains available.
+- Optional protagonist combat ratings are calibrated once from a valid patch; no silent estimates or resets for existing campaigns. Added tactical preparation modal and chapter result card. Initial rating calibration is model-dependent; expanded technique costs, growth, status effects, multi-opponent rounds and prose consistency testing remain outstanding.
+- 11 targeted tests passed, both scripts compile. No actual AI calls, browser/device verification or live data changes. Supabase optional metadata persistence still unsupported.
+
 ## Checkpoint 2.0.0-dev.8 — Persistent NPC intelligence
 - Optional NPC intelligence records: personality, ambitions, fears, independent activity and location, bounded trust/respect/affection/rivalry/suspicion deltas, independent skill training with daily caps, stable initial combat ratings. No changes to legacy NPCs unless a valid update arrives.
 - Structured NPC knowledge ledger with explicit fact IDs and provenance: scene witness, documented own activity, or transfer from a present NPC with a matching prior fact. Duplicates and unsupported transfers rejected; generic legacy prose memories still depend on the narrator. No external AI call or background execution.
