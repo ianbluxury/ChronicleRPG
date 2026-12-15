@@ -120,7 +120,7 @@ function suite(html,backend){
   test("duplicate quote index rejected",()=>{const q="Good morning.";const a=talk(q);a.continuityEvidence.speech[0].quoteIndex=1;blocked(ep,ns,a,line(q),"exact chapter order")});
   test("ordinary dialogue remains valid",()=>both(ep,ns,talk("Good morning."),line("Good morning.")));
   test("narrated mental regression rejected",()=>{const excerpt="Ally still believed the meteor account.";const a={...p,continuityEvidence:{speech:[],thoughts:[{actorId:"ally",excerpt,claims:[{factId:destruction.id,stance:"ignorant"}]}]}};blocked(ep,ns,a,excerpt,"Knowledge regression")});
-  const learned="The harbor gate is locked.",learnedId="harbor-gate-locked";
+  const learned="The harbor gate was locked at noon on Day 1.",learnedId="harbor-gate-locked-day1-noon";
   const fresh={...p,continuityEvidence:{speech:[],thoughts:[]},knowledge:[{npcId:"ally",id:learnedId,text:learned,source:"witness",evidence:learned}]};
   let learnedState;
   test("new directly witnessed fact persists automatically",()=>{both(ep,ns,fresh,learned);learnedState=E.applyTurnPatch(ep,ns,fresh,2,learned);assert(learnedState.nextNpcs.find(n=>n.id==="ally").intelligence.knowledge.some(k=>k.id===learnedId&&k.continuityVerified))});
@@ -138,6 +138,15 @@ function suite(html,backend){
   const eplan=b=>B.planCommit(etables,b,"2026-01-01T00:00:00Z","epistemic");
   test("backend accepts actual learned-fact commit",()=>assert(eplan(eb).writes.length>=3));
   test("backend rejects omitted committed learned fact",()=>{const a=clone(eb);a.npcs.find(n=>n.id==="ally").intelligence.knowledge=[];reject(()=>eplan(a),"Missing committed epistemic knowledge")});
+  const bothPresent=clone(learnedState.nextState);bothPresent.present=["ally","remote"];
+  const acquireBase={...p,present:["ally","remote"],continuityEvidence:{speech:[],thoughts:[]}};
+  const acquire=(source,evidence,sourceId)=>({...acquireBase,knowledge:[{npcId:"remote",id:learnedId,text:learned,source,evidence,...(sourceId?{sourceId}:{})}]});
+  test("existing learned fact cannot be granted through unrelated observation",()=>{const q="Remote looks at the clouds.";blocked(bothPresent,learnedState.nextNpcs,acquire("witness",q),q,"Acquisition of existing proposition")});
+  test("existing learned fact can be acquired by direct observation",()=>both(bothPresent,learnedState.nextNpcs,acquire("witness",learned),learned));
+  test("existing learned fact cannot be transferred in unrelated dialogue",()=>{const q="Good morning.";const a=acquire("communication",q,"ally");a.continuityEvidence.speech=[{speakerId:"ally",quote:q,quoteIndex:0,claims:[]}];blocked(bothPresent,learnedState.nextNpcs,a,line(q),"Epistemic disclosure requires")});
+  test("existing learned fact can be transferred by authorized speech",()=>{const a=acquire("communication",learned,"ally");a.continuityEvidence.speech=[{speakerId:"ally",quote:learned,quoteIndex:0,claims:[{factId:learnedId,stance:"knows"}]}];both(bothPresent,learnedState.nextNpcs,a,line(learned));const r=E.applyTurnPatch(bothPresent,learnedState.nextNpcs,a,3,line(learned));assert(r.nextNpcs.find(n=>n.id==="remote").intelligence.knowledge.some(k=>k.id===learnedId&&k.continuityVerified))});
+  test("private proposition cannot be leaked by falsely labeling positive marker a question",()=>{const a=talk(learned,[{factId:learnedId,stance:"questions"}],"remote");a.present=["ally","remote"];blocked(bothPresent,learnedState.nextNpcs,a,'Remote says, "'+learned+'"',"no authorized knowledge")});
+  test("later verified recipient cannot replay ignorance",()=>{const a=acquire("communication",learned,"ally");a.continuityEvidence.speech=[{speakerId:"ally",quote:learned,quoteIndex:0,claims:[{factId:learnedId,stance:"knows"}]}];const r=E.applyTurnPatch(bothPresent,learnedState.nextNpcs,a,3,line(learned));const q="I never learned what happened at noon.";const denied=talk(q,[{factId:learnedId,stance:"ignorant"}],"remote");denied.present=["ally","remote"];blocked(r.nextState,r.nextNpcs,denied,'Remote says, "'+q+'"',"Knowledge regression")});
   return passed;
 }
 const passed=suite(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),fs.readFileSync(path.join(__dirname,'../backend/Code.gs'),'utf8'));

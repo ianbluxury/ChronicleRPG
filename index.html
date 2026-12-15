@@ -3497,9 +3497,14 @@
           const f=byId.get(g.id)||newFacts.get(g.id);
           if(f&&continuityText(f.text)!==continuityText(g.text))fail('Verified proposition cannot be redefined: '+g.id+'.');
           if([...facts,...newFacts.values()].some(x=>x.id!==g.id&&continuityText(x.text)===continuityText(g.text)))fail('Existing proposition requires its original fact ID: '+g.id+'.');
+          const direct=()=>continuityContains(g.evidence,g.text)&&!quotes.some(q=>q.text.includes(g.evidence)||g.evidence.includes(q.text));
           if(!byId.has(g.id)){
-            if(!continuityContains(g.evidence,g.text)||g.source==='communication'||quotes.some(q=>q.text.includes(g.evidence)||g.evidence.includes(q.text)))fail('New proposition requires exact direct non-dialogue observation: '+g.id+'. Record unverified reports as subjective memories.');
+            if(!direct()||g.source==='communication')fail('New proposition requires exact direct non-dialogue observation: '+g.id+'. Record unverified reports as subjective memories.');
             newFacts.set(g.id,{id:g.id,text:g.text,audience:[],mentions:[g.text],forbidden:[]});
+          }else if(!continuityKnown(f,g.npcId,npcs)){
+            if(g.source==='communication'){
+              if(!continuityKnown(f,g.sourceId,npcs)||(!f.mentions.some(m=>continuityContains(g.evidence,m))&&!continuityContains(g.evidence,f.text)&&!epistemicMatches(g.evidence,f.affirmationPatterns)))fail('Epistemic disclosure requires authorized source and proposition evidence: '+g.id+'.');
+            }else if(!direct())fail('Acquisition of existing proposition requires exact direct non-dialogue observation: '+g.id+'.');
           }
         }
         const all=[...facts,...newFacts.values()];
@@ -3521,8 +3526,9 @@
             // Exact positive markers for learned facts and configured paraphrases.
             if((f.mentions||[]).some(m=>continuityContains(excerpt,m))||epistemicMatches(excerpt,f.affirmationPatterns)){
               if(!seen.has(f.id))fail('Missing epistemic claim for '+id+': '+f.id+'.');
-              const c=claims.find(x=>x.factId===f.id);
-              if(!known&&c.stance!=='questions'&&c.stance!=='denies'&&c.stance!=='ignorant')fail(id+' has no authorized knowledge of '+f.id+'.');
+              // Do not permit a private positive marker to be smuggled into
+              // an unaware actor's dialogue by mislabelling it as a question.
+              if(!known)fail(id+' has no authorized knowledge of '+f.id+'.');
             }
           }
         };
@@ -3717,7 +3723,7 @@
         return [...lines,'=== OWNER-MANAGED CONTINUITY GUARD ===',
           'The narrator may not change registered facts. Actor views are separate. knownDenials lists literal phrases that contradict a fact only for actors who already know it. Attribute any matching quoted denial in continuityEvidence.speech; do not make informed actors relearn established facts. Unknown actors may still hold mistaken beliefs. A private fact absent from an actor view is not theirs to know without witnessed disclosure. Other narrator context is not actor knowledge.',
           JSON.stringify({facts:facts.filter(f=>actors.some(id=>continuityKnown(f,id,npcs))),views}),
-          ...(cfg.epistemicAudit?['EPISTEMIC AUDIT: Every quoted line requires continuityEvidence.speech in exact chapter order with speakerId, quote, zero-based quoteIndex and claims [{factId,stance}]. Include an empty claims array for dialogue unrelated to any known proposition. Stances: knows, denies, ignorant, recalls, questions. Do not make an informed actor deny or forget a learned proposition; distinguish a past misconception from current ignorance. Include continuityEvidence.thoughts [{actorId,excerpt,claims}] for every narrated thought or knowledge assertion outside dialogue, or [] when none. New durable directly witnessed knowledge must be proposed in knowledge with a stable fact ID and exact canonical proposition present in the non-dialogue evidence; use subjective memories for hearsay, speculation or lies. Reuse existing fact IDs and exact canonical text on later grants. Do not infer private information from narrator context. Explicitly acknowledge current knowledge instead of replaying old revelations.']:[]),
+          ...(cfg.epistemicAudit?['EPISTEMIC AUDIT: Every quoted line requires continuityEvidence.speech in exact chapter order with speakerId, quote, zero-based quoteIndex and claims [{factId,stance}]. Include an empty claims array for dialogue unrelated to any known proposition. Stances: knows, denies, ignorant, recalls, questions. Do not make an informed actor deny or forget a learned proposition; distinguish a past misconception from current ignorance. Include continuityEvidence.thoughts [{actorId,excerpt,claims}] for every narrated thought or knowledge assertion outside dialogue, or [] when none. New durable directly witnessed knowledge must be proposed in knowledge with a stable fact ID and exact canonical proposition present in the non-dialogue evidence; time-qualify changeable observations (e.g. The gate was locked at noon on Day 1), never make temporary world state an eternal proposition; use subjective memories for hearsay, speculation or lies. Reuse existing fact IDs and exact canonical text on later grants. Do not infer private information from narrator context. Explicitly acknowledge current knowledge instead of replaying old revelations.']:[]),
           'For quoted dialogue mentioning registered private facts, emit continuityEvidence.speech [{speakerId,quote}] with exact dialogue without quotation marks; pc is the protagonist. Each knowledge grant requires exact prose evidence, and communication must identify the authorized source speaker and quote. Every non-null NPC memory requires memoryEvidence, an exact chapter substring. When travel, cutaways, or different groups are narrated, emit continuityEvidence.scenes [{location,participants,excerpt}] with ordered unique exact prose excerpts and IDs of actual participants; information transfers require source and recipient in the same scene. Ordinary memories are subjective, not authority for knowledge grants. For publicEvent/rumor, include publicEvidence/rumorEvidence exact prose substrings; never broadcast a registered private fact.',
           'Optional patch.time.minuteOfDay is an exact 0–1439 clock only when established; omit if unknown. continuityEvidence.activities [{id,actorId,kind,minutes,certainty,evidence,gravity}] records a completed training/travel/rest/other segment; stable unique id, certainty exact/estimated/unknown; minutes null when unknown. No invented precision, no duplicate activity. Do not emit patch.continuity.',JSON.stringify({lastConfirmedClock:state.continuityClock||null,recentActivityIds:(state.activityLedger||[]).slice(-40).map(a=>a.id)})];
       }

@@ -247,9 +247,14 @@ function planRestore(t,body,now){
           const f=byId.get(g.id)||newFacts.get(g.id);
           if(f&&continuityText(f.text)!==continuityText(g.text))fail('Verified proposition cannot be redefined: '+g.id+'.');
           if([...facts,...newFacts.values()].some(x=>x.id!==g.id&&continuityText(x.text)===continuityText(g.text)))fail('Existing proposition requires its original fact ID: '+g.id+'.');
+          const direct=()=>continuityContains(g.evidence,g.text)&&!quotes.some(q=>q.text.includes(g.evidence)||g.evidence.includes(q.text));
           if(!byId.has(g.id)){
-            if(!continuityContains(g.evidence,g.text)||g.source==='communication'||quotes.some(q=>q.text.includes(g.evidence)||g.evidence.includes(q.text)))fail('New proposition requires exact direct non-dialogue observation: '+g.id+'. Record unverified reports as subjective memories.');
+            if(!direct()||g.source==='communication')fail('New proposition requires exact direct non-dialogue observation: '+g.id+'. Record unverified reports as subjective memories.');
             newFacts.set(g.id,{id:g.id,text:g.text,audience:[],mentions:[g.text],forbidden:[]});
+          }else if(!continuityKnown(f,g.npcId,npcs)){
+            if(g.source==='communication'){
+              if(!continuityKnown(f,g.sourceId,npcs)||(!f.mentions.some(m=>continuityContains(g.evidence,m))&&!continuityContains(g.evidence,f.text)&&!epistemicMatches(g.evidence,f.affirmationPatterns)))fail('Epistemic disclosure requires authorized source and proposition evidence: '+g.id+'.');
+            }else if(!direct())fail('Acquisition of existing proposition requires exact direct non-dialogue observation: '+g.id+'.');
           }
         }
         const all=[...facts,...newFacts.values()];
@@ -271,8 +276,9 @@ function planRestore(t,body,now){
             // Exact positive markers for learned facts and configured paraphrases.
             if((f.mentions||[]).some(m=>continuityContains(excerpt,m))||epistemicMatches(excerpt,f.affirmationPatterns)){
               if(!seen.has(f.id))fail('Missing epistemic claim for '+id+': '+f.id+'.');
-              const c=claims.find(x=>x.factId===f.id);
-              if(!known&&c.stance!=='questions'&&c.stance!=='denies'&&c.stance!=='ignorant')fail(id+' has no authorized knowledge of '+f.id+'.');
+              // Do not permit a private positive marker to be smuggled into
+              // an unaware actor's dialogue by mislabelling it as a question.
+              if(!known)fail(id+' has no authorized knowledge of '+f.id+'.');
             }
           }
         };
