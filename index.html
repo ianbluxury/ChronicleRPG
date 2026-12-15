@@ -4758,6 +4758,7 @@
         },
         async upsertCampaign(row) {
           const s = readStore();
+          if(JSON.stringify(s.campaigns[row.id]?.state?.beliefLedger)!==JSON.stringify(row.state?.beliefLedger))throw Error('Manual settings cannot rewrite beliefLedger');
           s.campaigns[row.id] = Object.assign({}, row, { updated_at: new Date().toISOString() });
           writeStore(s);
         },

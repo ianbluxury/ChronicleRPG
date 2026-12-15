@@ -635,7 +635,7 @@ function planCommit(t,b,now,fp){
   const ids=new Set();for(const x of n){need(obj(x)&&key(x.id)&&typeof x.name==='string'&&x.name.trim()&&!ids.has(x.id),'Invalid/duplicate NPC');ids.add(x.id);}
   const old=value(t.App_Campaigns,r.id),prior=value(t.App_Turns,u.id);
   if(prior){need(prior.campaign_id===r.id&&prior.protocolFingerprint===fp,'Turn ID conflict');need(old?.state?.turnCount===u.turnNumber,'Campaign advanced; reload');return {duplicate:true,writes:[]};}
-  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');if(u.statePatch!==null)validatePatch(u.statePatch,1,true);}
+  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');need(r.state.beliefLedger===undefined&&u.events?.beliefChanges===undefined,'Opening cannot seed a belief ledger');if(u.statePatch!==null)validatePatch(u.statePatch,1,true);}
   else{
     need(old&&old.state.turnCount+1===u.turnNumber,'Stale campaign; reload');
     need(old.world===r.world,'World cannot change');

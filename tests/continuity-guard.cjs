@@ -4,7 +4,7 @@ function suite(html,backend){
   const a=html.indexOf("    const RPGEngine = (() => {"),b=html.indexOf("\n    })();",a);
   if(a<0||b<0)throw Error("Missing engine");
   const E=Function(html.slice(a,b+"\n    })();".length)+"\nreturn RPGEngine;")();
-  const B=Function(backend+"\nreturn {validateContinuity,planCommit,planMutation};")();
+  const B=Function(backend+"\nreturn {validateContinuity,planCommit,planMutation,planUndo};")();
   const assert=(x,m)=>{if(!x)throw Error(m||"Assertion failed")},clone=x=>JSON.parse(JSON.stringify(x));
   const reject=(fn,match)=>{let e;try{fn()}catch(x){e=x}assert(e&&String(e.message).includes(match),"Expected "+match+"; got "+String(e))};
   const passed=[];const test=(name,fn)=>{fn();passed.push(name)};
@@ -201,6 +201,9 @@ function suite(html,backend){
   const bcommit={row:{...brow,state:br.nextState},npcs:br.upsertedNpcs,turn:bturn},bplan=x=>B.planCommit(btables,x,"2026-01-01T00:00:00Z","belief");
   test("backend independently verifies belief transaction",()=>assert(bplan(bcommit).writes.length>=2));
   test("backend rejects forged ledger or omitted belief receipt",()=>{const x=clone(bcommit);x.row.state.beliefLedger=[];reject(()=>bplan(x),"Belief ledger or receipt mismatch");const y=clone(bcommit);delete y.turn.events.beliefChanges;reject(()=>bplan(y),"Belief ledger or receipt mismatch")});
+  test("backend manual settings cannot rewrite subjective history",()=>{const s={...brow,state:br.nextState},tables={...btables,App_Campaigns:new Map([["belief",{value:s,index:1}]])};const x=clone(s);x.state.beliefLedger=[];reject(()=>B.planMutation(tables,{action:"editCampaign",row:x,expectedState:s.state},"2026-01-01T00:00:00Z"),"cannot rewrite beliefLedger")});
+  test("backend undo restores exact prior belief history",()=>{const current={...brow,state:br.nextState},tables={...btables,App_Campaigns:new Map([["belief",{value:current,index:1}]]),App_Turns:new Map([[bturn.id,{value:{...bturn,campaign_id:"belief"},index:1}]])};const expectedNpcs=Object.fromEntries(Object.keys(bturn.snapshot.touchedNpcs).map(id=>[id,br.nextNpcs.find(n=>n.id===id)]));for(const n of br.upsertedNpcs)tables.App_Characters.set("belief::"+n.id,{value:{...n,campaign_id:"belief",row_key:"belief::"+n.id},index:2});const out=B.planUndo(tables,{campaignId:"belief",turnId:bturn.id,expectedState:current.state,expectedNpcs},"2026-01-01T00:00:00Z");assert(JSON.stringify(out.row.state)===JSON.stringify(bv)&&out.row.state.beliefLedger===undefined)});
+  test("reporting the old story after resolution cannot reopen the belief",()=>{const r=E.applyTurnPatch(resolved,ar.nextNpcs,rp,4,resolveProse);const x=clone(bp);x.continuityEvidence.beliefEvents[0].id="rumor-2";const next=E.applyTurnPatch(r.nextState,r.nextNpcs,x,5,rumorLine);assert(E.beliefViews(next.nextState,"remote")[0].status==="resolved"&&next.nextState.beliefLedger.length===4)});
   return passed;
 }
 const passed=suite(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),fs.readFileSync(path.join(__dirname,'../backend/Code.gs'),'utf8'));
