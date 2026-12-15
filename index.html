@@ -2508,7 +2508,8 @@
         ranked.sort((a,b)=>b.score-a.score||Number(b.pinned)-Number(a.pinned)||b.i-a.i);
         for(const x of ranked.filter(x=>x.score>0).slice(0,7))add(x.i);
         for(const x of ranked.filter(x=>x.pinned).slice(0,8))add(x.i);
-        return [...picks].sort((a,b)=>a-b).map(i=>({...list[i],text:memoryExcerpt(list[i].text,terms,420)}));
+        for(let i=0;i<list.length;i++)if(list[i]?.pinned&&/^Permanent continuity correction:/i.test(list[i].text||''))add(i);
+        return [...picks].sort((a,b)=>a-b).map(i=>({...list[i],text:list[i].pinned&&/^Permanent continuity correction:/i.test(list[i].text||'')?list[i].text:memoryExcerpt(list[i].text,terms,420)}));
       }
 
       function archiveSearch(turns,npcs,query,limit=60){
@@ -2636,7 +2637,7 @@
         }
         if(Object.keys(next).length)npc.intelligence=next;
       }
-      function applyKnowledge(npcMap,previousNpcs,patch,sceneIds,aliasMap,touch,turn,events){
+      function applyKnowledge(npcMap,previousNpcs,patch,sceneIds,aliasMap,touch,turn,events,continuity){
         const prior=new Map(previousNpcs.map(n=>[n.id,n]));
         const resolve=id=>aliasMap[slugify(id)]||slugify(id);
         const seen=new Set();
@@ -2655,6 +2656,7 @@
             const source=npcMap.get(sourceId);
             const old=(prior.get(sourceId)?.intelligence?.knowledge||[]).find(f=>f.id===factId&&normalizeKey(f.text)===normalizeKey(text));
             allowed=sourceId!==id&&!!source&&source.status!=='dead'&&sceneIds.has(id)&&sceneIds.has(sourceId)&&!!old;
+            if(continuity?.enabled){const f=continuity.facts.find(x=>x.id===factId);if(f&&continuityKnown(f,sourceId,previousNpcs)&&sceneIds.has(id)&&(sourceId==='pc'||sceneIds.has(sourceId)))allowed=true;}
           }else if(fact.source==='self'){
             // Off-screen facts require an explicit activity in the same state patch.
             const update=(patch.npcs||[]).find(n=>resolve(n.id)===id);
@@ -2828,6 +2830,8 @@
       }
 
       function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
+        validateContinuity(campaignState,existingNpcs,patch,proseText);
+        const strict=continuityPolicy(campaignState).enabled;
         const nextState = deepClone(campaignState);
         const npcMap = new Map(existingNpcs.map(n => [n.id, deepClone(n)]));
         const touchedNpcsBefore = Object.create(null);
@@ -2857,6 +2861,13 @@
           }
         }
 
+        if(strict){
+          const priorMinute=campaignState.time?.minuteOfDay,minute=patch.time?.minuteOfDay;
+          if(Number.isSafeInteger(minute))nextState.time.minuteOfDay=minute;
+          else delete nextState.time.minuteOfDay;
+          events.elapsedMinutes=Number.isSafeInteger(priorMinute)&&Number.isSafeInteger(minute)?(nextState.time.day-campaignState.time.day)*1440+minute-priorMinute:null;
+          events.activities=deepClone(patch.continuityEvidence?.activities||[]);
+        }
         const pc = nextState.pc;
         if (patch.pc && typeof patch.pc === 'object') {
           if(patch.pc.combatProfile&&!pc.combatProfile)pc.combatProfile=deepClone(patch.pc.combatProfile);
@@ -3055,7 +3066,8 @@
                   matched.memories.push({
                     turn: turnNumber,
                     text: memTxt,
-                    pinned: Boolean(incNpc.pinMemory)
+                    pinned: Boolean(incNpc.pinMemory),
+                    ...(strict?{evidence:incNpc.memoryEvidence,subjective:true}:{})
                   });
                 }
               }
@@ -3076,7 +3088,7 @@
                 agenda: String(incNpc.agenda || ''),
                 inParty: Boolean(incNpc.inParty),
                 memories: incNpc.memory && String(incNpc.memory).trim()
-                  ? [{ turn: turnNumber, text: String(incNpc.memory).trim(), pinned: Boolean(incNpc.pinMemory) }]
+                  ? [{ turn: turnNumber, text: String(incNpc.memory).trim(), pinned: Boolean(incNpc.pinMemory), ...(strict?{evidence:incNpc.memoryEvidence,subjective:true}:{}) }]
                   : []
               };
               if (newNpc.status === 'dead') newNpc.health = 0;
@@ -3133,7 +3145,7 @@
           if(!(id in touchedNpcsBefore)){const old=existingNpcs.find(n=>n.id===id);touchedNpcsBefore[id]=old?deepClone(old):null;}
           if(!upsertedNpcs.includes(id))upsertedNpcs.push(id);
         };
-        applyKnowledge(npcMap,existingNpcs,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events);
+        applyKnowledge(npcMap,existingNpcs,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events,continuityPolicy(campaignState));
         advanceNpcRoutines(npcMap,existingNpcs,patch,campaignState,nextState,idAliasMap,touchNpc,events,turnNumber);
         applyNpcTies(npcMap,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events);
         for (const id of upsertedNpcs) {
@@ -3416,7 +3428,116 @@
         return next;
       }
 
+
+      // Owner-managed facts; optional guard for existing saves. Literal checks are
+      // intentionally limited: this is not a general-purpose semantic verifier.
+      function continuityConfig(v){
+        if(v==null)return {enabled:false,facts:[]};
+        if(typeof v!=='object'||Array.isArray(v)||typeof v.enabled!=='boolean'||!Array.isArray(v.facts)||v.facts.length>128)throw Error('Invalid continuity configuration');
+        const id=x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
+        const txt=(x,max)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
+        const strings=(a,max)=>Array.isArray(a)&&a.length<=32&&a.every(x=>txt(x,max));
+        const seen=new Set();
+        return {enabled:v.enabled,facts:v.facts.map(f=>{
+          if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240))throw Error('Invalid or duplicate continuity fact');
+          seen.add(f.id);
+          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])]};
+        })};
+      }
+      function continuityPolicy(state){return continuityConfig(state.continuity);}
+      function continuityText(v){return String(v||'').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();}
+      function continuityContains(a,b){return continuityText(a).includes(continuityText(b));}
+      function continuityKnown(f,id,npcs){
+        return f.audience.includes('public')||f.audience.includes(id)||
+          (npcs.find(n=>n.id===id)?.intelligence?.knowledge||[]).some(k=>k.id===f.id&&continuityText(k.text)===continuityText(f.text));
+      }
+      function continuityScene(state,npcs,turns){
+        const present=new Set(state.present||[]),location=String(state.time?.location||'');
+        return (turns||[]).filter(t=>t.statePatch?.time?.location===location&&[...present].every(id=>(t.statePatch?.present||[]).includes(id)));
+      }
+      function continuityEvidence(e,prose){return typeof e==='string'&&e.trim().length>=3&&e.length<=1200&&String(prose||'').includes(e);}
+      function continuityQuotes(prose){return [...String(prose||'').matchAll(/“([^”\n]+)”|"([^"\n]+)"/g)].map(m=>({text:m[1]||m[2],index:m.index}));}
+      function validateContinuity(state,npcs,patch,prose){
+        const cfg=continuityPolicy(state);
+        if(!cfg.enabled)return;
+        const fail=msg=>{throw Error('Continuity: '+msg);};
+        if(Object.prototype.hasOwnProperty.call(patch,'continuity'))fail('Narrator cannot modify owner-managed facts.');
+        const audit=patch.continuityEvidence??{};
+        if(typeof audit!=='object'||Array.isArray(audit))fail('Invalid evidence object.');
+        const alive=new Set(npcs.filter(n=>n.status!=='dead').map(n=>n.id));
+        for(const n of patch.npcs||[])if(n.status!=='dead')alive.add(n.id);
+        const actors=new Set(['pc',...[...(state.present||[]),...(patch.present||[])].filter(id=>alive.has(id))]);
+        const list=key=>{const a=audit[key]??[];if(!Array.isArray(a)||a.length>128)fail('Invalid '+key+' evidence.');return a;};
+        const speech=list('speech'),activities=list('activities'),quotes=continuityQuotes(prose);
+        for(const s of speech)if(!s||!actors.has(s.speakerId)||!continuityEvidence(s.quote,prose)||!quotes.some(q=>q.text===s.quote))fail('Speech evidence must match quoted dialogue and a scene participant.');
+        const old=state.time||{},t=patch.time||{},period={dawn:0,morning:1,noon:2,afternoon:3,evening:4,night:5,midnight:6};
+        const prev=period[String(old.timeOfDay).toLowerCase()],next=period[String(t.timeOfDay).toLowerCase()];
+        if(t.day===old.day&&prev!==undefined&&next!==undefined&&next<prev)fail('Time of day moved backward.');
+        const minute=t.minuteOfDay;
+        if(minute!=null&&(!Number.isSafeInteger(minute)||minute<0||minute>1439))fail('Invalid minute of day.');
+        if(minute!=null&&Number.isSafeInteger(old.minuteOfDay)&&t.day===old.day&&minute<old.minuteOfDay)fail('Exact clock moved backward.');
+        const elapsed=minute!=null&&Number.isSafeInteger(old.minuteOfDay)?(t.day-old.day)*1440+minute-old.minuteOfDay:null;
+        const totals=new Map(),activityKeys=new Set();
+        for(const a of activities){
+          if(!a||!actors.has(a.actorId)||!['training','travel','rest','other'].includes(a.kind)||!continuityEvidence(a.evidence,prose)||!['exact','estimated','unknown'].includes(a.certainty))fail('Activity needs a participant and exact chapter evidence.');
+          const key=a.actorId+'::'+a.evidence;if(activityKeys.has(key))fail('Duplicate activity evidence.');activityKeys.add(key);
+          if(a.certainty==='unknown'){if(a.minutes!=null)fail('Unknown duration cannot contain minutes.');}
+          else if(!Number.isSafeInteger(a.minutes)||a.minutes<1||a.minutes>525600)fail('Invalid activity duration.');
+          if(a.gravity!=null&&(!Number.isFinite(a.gravity)||a.gravity<=0||a.gravity>1000000000))fail('Invalid training gravity.');
+          if(a.certainty==='exact')totals.set(a.actorId,(totals.get(a.actorId)||0)+a.minutes);
+        }
+        if(elapsed!=null&&[...totals.values()].some(v=>v>elapsed))fail('Recorded activities exceed elapsed time.');
+        const accepted=new Map();
+        for(const g of patch.knowledge||[]){
+          const f=cfg.facts.find(x=>x.id===g.id);
+          if(!continuityEvidence(g.evidence,prose)||!actors.has(g.npcId)||g.npcId==='pc')fail('Knowledge grant needs a participant and exact chapter evidence.');
+          if(g.source==='communication'){
+            const sourceKnown=f?continuityKnown(f,g.sourceId,npcs):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.id===g.id&&continuityText(k.text)===continuityText(g.text));
+            if(!actors.has(g.sourceId)||g.sourceId===g.npcId||!sourceKnown||!speech.some(s=>s.speakerId===g.sourceId&&s.quote===g.evidence))fail('Unsupported communication for '+g.id+'.');
+          }
+          if(f){
+            if(continuityText(g.text)!==continuityText(f.text))fail('Registered fact was redefined: '+g.id+'.');
+            if(g.source!=='communication'&&!continuityKnown(f,g.npcId,npcs))fail('Private registered fact requires authorized disclosure: '+g.id+'.');
+          }
+          if(!['witness','communication','self'].includes(g.source))fail('Invalid knowledge source.');
+          if(g.source==='self'&&!(patch.npcs||[]).some(n=>n.id===g.npcId&&n.profile?.activity))fail('Self knowledge needs activity evidence.');
+          accepted.set(g.npcId+'::'+g.id,g);
+        }
+        const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda]);
+        for(const f of cfg.facts){
+          for(const bad of f.forbidden)if([prose,...updates].some(v=>continuityContains(v,bad)))fail('Contradiction of '+f.id+': '+bad);
+          if(!f.mentions.length||f.audience.includes('public'))continue;
+          for(const q of quotes){
+            if(!f.mentions.some(m=>continuityContains(q.text,m)))continue;
+            const matches=speech.filter(s=>s.quote===q.text);
+            if(matches.length!==1)fail('Attribute dialogue mentioning '+f.id+' to one speaker.');
+            const id=matches[0].speakerId,disclosure=accepted.get(id+'::'+f.id);
+            if(!continuityKnown(f,id,npcs)&&!(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail(id+' has no authorized knowledge of '+f.id+'.');
+          }
+          for(const n of patch.npcs||[]){
+            if(![n.memory,n.agenda].some(v=>f.mentions.some(m=>continuityContains(v,m))))continue;
+            if(!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private fact in '+n.id+' memory or agenda: '+f.id+'.');
+          }
+        }
+        for(const n of patch.npcs||[])if(n.memory&&(!actors.has(n.id)||!continuityEvidence(n.memoryEvidence,prose)))fail('NPC memory requires scene participation and exact chapter evidence: '+n.id+'.');
+      }
+      function continuityPrompt(state,npcs){
+        const cfg=continuityPolicy(state);
+        const permanent=npcs.flatMap(n=>(n.memories||[]).filter(m=>m.pinned&&/^Permanent continuity correction:/i.test(m.text||'')).map(m=>({npcId:n.id,text:m.text})));
+        const lines=permanent.length?['=== PINNED PERMANENT CORRECTIONS (UNABRIDGED) ===',JSON.stringify(permanent)]:[];
+        if(!cfg.enabled)return lines;
+        const actors=['pc',...(state.present||[])];
+        const views=actors.map(id=>({id,facts:cfg.facts.filter(f=>continuityKnown(f,id,npcs)).map(f=>({id:f.id,text:f.text}))}));
+        return [...lines,'=== OWNER-MANAGED CONTINUITY GUARD ===',
+          'The narrator may not change registered facts. Actor views are separate. A private fact absent from an actor view is not theirs to know without witnessed disclosure. Other narrator context is not actor knowledge.',
+          JSON.stringify({facts:cfg.facts,views}),
+          'For quoted dialogue mentioning registered private facts, emit continuityEvidence.speech [{speakerId,quote}] with exact dialogue without quotation marks; pc is the protagonist. Each knowledge grant requires exact prose evidence, and communication must identify the authorized source speaker and quote. Every non-null NPC memory requires memoryEvidence, an exact chapter substring; do not claim offscreen memories. Ordinary memories are subjective, not authority for knowledge grants.',
+          'Optional patch.time.minuteOfDay is an exact 0–1439 clock only when established; omit if unknown. continuityEvidence.activities [{actorId,kind,minutes,certainty,evidence,gravity}] records training/travel/rest/other; certainty exact/estimated/unknown; minutes null when unknown. No invented precision, no duplicate activity. Do not emit patch.continuity.'];
+      }
+
       function buildTurnMessages(campaignState, npcs, recentTurns, mode, playerInput, globalRules) {
+        const strict=continuityPolicy(campaignState).enabled;
+        const scopedTurns=strict?continuityScene(campaignState,npcs,recentTurns):recentTurns;
         const lengthGuide = {
           dynamic: 'DYNAMIC (adapt length naturally to the moment): Use 1–2 crisp, snappy paragraphs (50–140 words) for quick banter, short questions, or minor beats; use 3–5 vivid paragraphs (220–420 words) for active scenes and conversations; use 6–9 cinematic paragraphs (450–750 words) for major reveals, arrivals, emotional turning points, or boss fights. Never pad a simple exchange with filler.',
           short: '2 to 3 crisp paragraphs (roughly 140–220 words).',
@@ -3512,13 +3633,13 @@
           const tokens = String(npc.role || '').toLowerCase().match(/[a-z]{4,}/g) || [];
           return tokens.some(tok => !roleStopWords.has(tok) && new RegExp('\\b' + tok + '\\b').test(recentText));
         };
-        const relevantNpcs = npcs.filter(n =>
+        const relevantNpcs = npcs.filter(n => strict ? (campaignState.present || []).includes(n.id) : (
           n.inParty ||
           (campaignState.present || []).includes(n.id) ||
           mentionedIds.has(n.id) ||
           recentText.includes(n.name.toLowerCase()) ||
           (n.aliases || []).some(a => a.length >= 3 && recentText.includes(a.toLowerCase())) ||
-          roleMatchesScene(n)
+          roleMatchesScene(n))
         );
         const relevantIds = new Set(relevantNpcs.map(n => n.id));
         const offSceneRoster = npcs
@@ -3527,7 +3648,7 @@
             const pinnedMem = (n.memories || []).slice().reverse().find(m => m.pinned);
             const latestMem = (n.memories || []).length ? n.memories[n.memories.length - 1] : null;
             const rawHook = n.memorySummary || (pinnedMem && pinnedMem.text) || (latestMem && latestMem.text) || 'Established NPC.';
-            const hook = String(rawHook).replace(/\s+/g, ' ').trim().slice(0, 220);
+            const hook = strict ? 'Off-scene identity only; private history withheld.' : String(rawHook).replace(/\s+/g, ' ').trim().slice(0, 220);
             const routine=n.intelligence?.routine;
             const plan=routine?.status==='active'?` | Routine: ${routine.kind} Days ${routine.startDay}-${routine.endDay}${routine.discipline?' ('+routine.discipline+')':''}`:'';
             return `- ${n.name} (id: ${n.id}) | ${n.role || 'NPC'} | Relation: ${n.relation || 'Neutral'} | History: ${hook}${plan}`;
@@ -3553,8 +3674,9 @@
           memories: selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' '))
         }));
 
-        const chronicleLines = (campaignState.chronicle || []).slice(-32).map(c => `[Day ${c.day || 1} · T${c.turn}] ${c.text}`).join('\n');
-        const recalledEpisodes = recallEpisodes(recentTurns, playerInput, locationText,
+        const allowedTurns=new Set(scopedTurns.map(t=>t.turnNumber));
+        const chronicleLines = (campaignState.chronicle || []).filter(c=>!strict||allowedTurns.has(c.turn)).slice(-32).map(c => `[Day ${c.day || 1} · T${c.turn}] ${c.text}`).join('\n');
+        const recalledEpisodes = recallEpisodes(scopedTurns, playerInput, locationText,
           relevantNpcs.filter(n => n.inParty || (campaignState.present || []).includes(n.id) || mentionedIds.has(n.id)).map(n=>n.name));
         const historicalContext = recalledEpisodes.slice().sort((a,b)=>a.turn-b.turn).map(e =>
           JSON.stringify({turn:e.turn,location:e.location,summary:e.summary,excerpt:e.excerpt}));
@@ -3576,7 +3698,7 @@
           }, null, 2),
           '',
           '=== RUNNING STORY SUMMARY ===',
-          campaignState.runningSummary || 'Story just began.'
+          strict ? 'Global summary withheld in scoped continuity mode.' : campaignState.runningSummary || 'Story just began.'
         ].join('\n');
 
         // Dynamic live state placed near the end
@@ -3613,6 +3735,7 @@
             }
           }, null, 2),
           '',
+          ...continuityPrompt(campaignState,npcs),
           '=== RELEVANT CHARACTERS, AGENDAS & MEMORIES (STRICT FOG OF WAR) ===',
           npcContext.length ? JSON.stringify(npcContext, null, 2) : 'None yet.',
           '',
@@ -3632,7 +3755,7 @@
           rumorsList.length ? 'Rumors: ' + rumorsList.map(r => `[T${r.turn}] ${r.text}`).join(' | ') : '',
           '',
           '=== ACTIVE QUESTS & WORLD CLOCKS ===',
-          activeQuests.length ? activeQuests.map(q => `- [${q.type.toUpperCase()}] ${q.title} (${q.progress})${q.dueDay ? ' · Due Day '+q.dueDay : ''}${q.note ? ': ' + q.note : ''}`).join('\n') : 'None active.',
+          activeQuests.length ? activeQuests.map(q => `- [${q.type.toUpperCase()}] ${q.title}${strict?'':` (${q.progress})`}${q.dueDay ? ' · Due Day '+q.dueDay : ''}${!strict&&q.note ? ': ' + q.note : ''}`).join('\n') : 'None active.',
           '',
           '=== ACTIVE LOREBOOK ENTRIES ===',
           activeLore.length ? activeLore.map(l => `[${l.title}]: ${l.content}`).join('\n') : 'None triggered this turn.',
@@ -3646,13 +3769,13 @@
         ];
 
         // Last 6 full chapters for deeper multi-turn banter & callbacks
-        const last6 = recentTurns.slice(-6);
+        const last6 = scopedTurns.slice(-6);
         for (const t of last6) {
           if (t.playerInput && t.mode !== 'opening') {
             messages.push({ role: 'user', content: formatPlayerMoveForPrompt(t.mode, t.playerInput) });
           }
           const patchExample = t.statePatch || { time: campaignState.time, pc: { hpChange: 0, staminaChange: 0, energyChange: 0, moneyChange: 0, bounty: null }, xp: 0, skills: [], items: [], newAbilities: [], npcs: [], present: campaignState.present || [], titles: [], chronicle: 'Scene continued.' };
-          messages.push({ role: 'assistant', content: `${t.prose}\n\n<<<STATE>>>\n${JSON.stringify(patchExample)}` });
+          messages.push({ role: 'assistant', content: strict ? t.prose : `${t.prose}\n\n<<<STATE>>>\n${JSON.stringify(patchExample)}` });
         }
 
         const authorNoteBlock = campaignState.authorNote && campaignState.authorNote.trim()
@@ -3824,6 +3947,9 @@
         activeFormFor,
         matchNpc,
         selectNpcMemories,
+        continuityConfig,
+        continuityScene,
+        validateContinuity,
         recallEpisodes,
         archiveSearch,
         campaignBackup,
@@ -5759,6 +5885,11 @@
             <label class="field-label" for="setStandingRules">Campaign-Specific Rules (${escapeHtml(App.campaign.state.world)} Only)</label>
             <textarea class="text-area" id="setStandingRules">${escapeHtml(curRules)}</textarea>
           </div>
+          <div class="field-group">
+            <label class="field-label" for="setContinuity">Continuity guard (experimental, per campaign)</label>
+            <textarea class="text-area" id="setContinuity" style="min-height:100px;">${escapeHtml(JSON.stringify(App.campaign.state.continuity||{enabled:false,facts:[]},null,2))}</textarea>
+            <div class="field-hint">Owner-managed JSON: enabled, facts [{id,text,audience,mentions,forbidden}]. Audience contains NPC IDs, pc or public. Mentions and forbidden are literal phrases, not semantic truth checks. Use a disposable campaign first. Strict mode requires source evidence and limits replay to shared scenes.</div>
+          </div>
         ` : ''}
 
         <div class="field-group">
@@ -6008,7 +6139,11 @@
       }
     }
 
-    async function finalizeRawReply(rawReply, mode, playerInput) {
+    function openContinuityRepair(raw,mode,input,message){
+      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,model:App.lastModelUsed,mode,input,raw};
+      openModal('Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">Edit the conflicting passage and corresponding state evidence, or close to retry the original move. Saving this edit makes no extra AI request.</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>');
+    }
+    async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false) {
       App.isSaving = true;
       updateInputState();
       let parsed = RPGEngine.parseStateResponse(rawReply);
@@ -6023,7 +6158,7 @@
         }
       };
       parsed = validate(parsed);
-      if (!parsed.ok && parsed.prose && App.settings.aiProvider !== 'bridge') {
+      if (!manualRepair && !parsed.ok && parsed.prose && App.settings.aiProvider !== 'bridge') {
         const recoveredState = await autoExtractMissingState(parsed.prose, mode, playerInput);
         if (recoveredState) {
           parsed = validate({ ok: true, prose: parsed.prose, state: recoveredState, error: null });
@@ -6054,7 +6189,8 @@
           parsed.state=RPGEngine.enforceTacticalCheck(parsed.state,App.campaign.state,App.npcs,tactical);
           parsed.state=RPGEngine.enforceFormAction(parsed.state,formAction);
           RPGEngine.validatePatch(parsed.state,App.campaign.state.time.day||1);
-        } catch(e){App.isSaving=false;updateInputState();showToast(e.message,'error');return false;}
+          RPGEngine.validateContinuity(App.campaign.state,App.npcs,parsed.state,parsed.prose);
+        } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(String(e.message).startsWith('Continuity:'))openContinuityRepair(rawReply,mode,playerInput,e.message);else showToast(e.message,'error');return false;}
         const applied = RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
         if(tactical)applied.events.tactical=tactical;
         RPGEngine.applyResolvedForm(applied.nextState,formAction,applied.events);
@@ -7087,7 +7223,14 @@
         return;
       }
 
+      if(e.target.id==='saveContinuityRepair'){
+        const d=App.continuityDraft;
+        if(!d||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||App.isSaving||App.isStreaming||App.pendingUnsavedTurn){showToast('Draft is stale or a save is pending.','error');return;}
+        const raw=$('continuityRepairText').value;App.continuityDraft=null;App.lastModelUsed=d.model;closeModal();await finalizeRawReply(raw,d.mode,d.input,true);return;
+      }
       if (e.target.id === 'saveSettingsBtn') {
+        let continuityConfig=null;
+        try{if($('setContinuity'))continuityConfig=RPGEngine.continuityConfig(JSON.parse($('setContinuity').value));}catch(err){showToast('Continuity configuration: '+err.message,'error');return;}
         App.settings = {
           storageMode: $('setStorageMode').value,
           appsScriptUrl: $('setAppsScriptUrl').value.trim(),
@@ -7114,6 +7257,7 @@
           nextState.narratorLength = $('setNarratorLength').value;
           if($('setProseStyle')) nextState.proseStyle=RPGEngine.normalizeProseStyle($('setProseStyle').value);
           nextState.standingRules = $('setStandingRules').value;
+          if(continuityConfig)nextState.continuity=continuityConfig;
           try {
             const updated = Object.assign({}, App.campaign, { state: nextState });
             await App.db.upsertCampaign(updated);
