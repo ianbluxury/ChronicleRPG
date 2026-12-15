@@ -245,6 +245,11 @@ function suite(html,backend){
   test("dispatch cannot deliver before due time even with repeated turns",()=>{const s=advanceInfo(q1.nextState,q1.nextNpcs,615,3);assert(s.nextState.informationLedger.length===1);const r=advanceInfo(s.nextState,s.nextNpcs,620,4);assert(r.nextState.informationLedger.length===2&&r.nextState.informationLedger[1].kind==="delivered")});
   test("dispatch waits while recipient location is unconfirmed",()=>{const n=clone(q1.nextNpcs);delete n[1].intelligence.location;const s=advanceInfo(q1.nextState,n,620,3);assert(s.nextState.informationLedger.length===1);const restored=clone(s.nextNpcs);restored[1].intelligence.location="Mountain";const r=advanceInfo(s.nextState,restored,630,4);assert(r.nextState.informationLedger[1].atMinute===630)});
   test("narrator cannot reserve an engine-generated belief topic ID",()=>{const x=clone(bp);x.continuityEvidence.beliefEvents[0].topicId="auto-topic-forged";blocked(bv,ns,x,rumorLine,"reserved")});
+  test("simple memory mode enables only continuity checks",()=>{const x=E.memoryContinuityConfig(null,"memory");assert(x.enabled&&x.epistemicAudit&&x.independentVerification&&!x.beliefEvolution&&!x.informationPropagation&&x.facts.length===0)});
+  test("simple memory mode retains registered facts and reviewer",()=>{const x=E.memoryContinuityConfig(iv.continuity,"memory");assert(JSON.stringify(x.facts)===JSON.stringify(E.continuityConfig(iv.continuity).facts)&&x.verificationModel===iv.continuity.verificationModel)});
+  test("keep mode does not change existing advanced policy",()=>{assert(E.memoryContinuityConfig(info.continuity,"keep")===info.continuity)});
+  test("memory mode does not silently disable optional systems",()=>reject(()=>E.memoryContinuityConfig(info.continuity,"memory"),"Existing optional simulation"));
+  test("advanced mode uses explicit validated configuration",()=>{const x=E.memoryContinuityConfig(info.continuity,"advanced",iv.continuity);assert(x.independentVerification&&!x.informationPropagation);reject(()=>E.memoryContinuityConfig(null,"advanced",{enabled:true}),"Invalid continuity configuration")});
   return passed;
 }
 const passed=suite(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),fs.readFileSync(path.join(__dirname,'../backend/Code.gs'),'utf8'));
