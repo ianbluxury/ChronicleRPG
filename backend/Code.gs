@@ -194,9 +194,11 @@ function planRestore(t,body,now){
         if(v.epistemicAudit===true&&!v.enabled)throw Error('Epistemic audit requires strict continuity');
         if(v.independentVerification!==undefined&&typeof v.independentVerification!=='boolean')throw Error('Invalid independent verification setting');
         if(v.independentVerification===true&&(!v.enabled||v.epistemicAudit!==true))throw Error('Independent verification requires epistemic audit');
+        if(v.beliefEvolution!==undefined&&typeof v.beliefEvolution!=='boolean')throw Error('Invalid belief evolution setting');
+        if(v.beliefEvolution===true&&v.independentVerification!==true)throw Error('Belief evolution requires independent verification');
         if(v.verificationModel!==undefined&&(typeof v.verificationModel!=='string'||v.verificationModel.length>200||!v.verificationModel.trim()||v.independentVerification!==true))throw Error('Invalid verification model');
         const seen=new Set();
-        return {enabled:v.enabled,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),...(v.independentVerification===true?{independentVerification:true,...(v.verificationModel?{verificationModel:v.verificationModel.trim()}:{} )}:{}),facts:v.facts.map(f=>{
+        return {enabled:v.enabled,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),...(v.independentVerification===true?{independentVerification:true,...(v.verificationModel?{verificationModel:v.verificationModel.trim()}:{} )}:{}),...(v.beliefEvolution===true?{beliefEvolution:true}:{}),facts:v.facts.map(f=>{
           if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240)||!strings(f.knownDenials||[],240))throw Error('Invalid or duplicate continuity fact');
           if((f.denialPatterns!==undefined||f.affirmationPatterns!==undefined)&&(!v.epistemicAudit||!patterns(f.denialPatterns||[])||!patterns(f.affirmationPatterns||[])))throw Error('Invalid epistemic patterns');
           seen.add(f.id);
@@ -337,6 +339,9 @@ function planRestore(t,body,now){
         const grants=(patch.knowledge||[]).map(verificationGrantKey).sort(),reviewed=report.acquisitions.map(verificationGrantKey).sort();
         if(new Set(reviewed).size!==reviewed.length||verificationCanonical(grants)!==verificationCanonical(reviewed))fail('Narrator and independent review disagree about newly acquired knowledge.');
         const original=patch.continuityEvidence||{};
+        if(continuityPolicy(state).beliefEvolution){
+          if(!Array.isArray(report.beliefEvents)||report.beliefEvents.length>32||report.beliefEvents.some(e=>!e||typeof e.proposition!=='string'||!continuityEvidence(e.evidence,prose))||verificationCanonical(report.beliefEvents.map(beliefReviewKey))!==verificationCanonical((original.beliefEvents||[]).map(beliefReviewKey)))fail('Narrator and independent review disagree about belief changes or reports.');
+        }
         const claimKey=c=>verificationCanonical([c.factId,c.stance]);
         const normalizeClaims=s=>verificationCanonical((s.claims||[]).map(claimKey).sort());
         if(report.speech.length!==(original.speech||[]).length||report.speech.some((s,i)=>{const o=original.speech[i];return !s||!o||s.speakerId!==o.speakerId||s.quote!==o.quote||s.quoteIndex!==o.quoteIndex||!Array.isArray(s.claims)||s.claims.some(c=>!c||typeof c!=='object')||normalizeClaims(s)!==normalizeClaims(o);}))fail('Narrator and independent review disagree about dialogue claims or attribution.');
@@ -355,8 +360,69 @@ function planRestore(t,body,now){
         if(!v||v.version!==1||v.priorTurn!==state.turnCount||![1,2].includes(v.attempts)||typeof v.reviewer!=='string'||!v.reviewer.trim()||v.reviewer.length>300||v.draftDigest!==verificationDigest([turn.mode,turn.playerInput,turn.prose,turn.statePatch]))throw Error('Verification: Missing or stale narrative review receipt.');
         validateVerificationReport(state,npcs,turn.statePatch,turn.prose,v.report);
       }
+      // Subjective information never grants verified knowledge. The append-only
+      // ledger survives recency limits; the current view is derived by actor.
+      function beliefViews(state,actorId){
+        const views=new Map();
+        for(const e of state.beliefLedger||[]){
+          if(e.actorId!==actorId)continue;
+          const before=views.get(e.topicId);
+          const status=e.kind==='report'?(before?.status||'reported'):e.kind==='resolve'?'resolved':e.stance;
+          views.set(e.topicId,{topicId:e.topicId,proposition:e.proposition,status,lastTurn:e.turn,...(e.kind==='resolve'?{resolutionFactId:e.factId}:before?.resolutionFactId?{resolutionFactId:before.resolutionFactId}:{}),lastSource:e.kind==='report'?e.sourceId:before?.lastSource||null});
+        }
+        return [...views.values()];
+      }
+      function validateBeliefEvents(cfg,state,npcs,patch,prose,actors,speech,quotes,shared,accepted,fail){
+        const entries=patch.continuityEvidence?.beliefEvents;
+        if(!cfg.beliefEvolution){if(entries!==undefined)fail('Belief evolution is not enabled.');return;}
+        if(!Array.isArray(entries)||entries.length>32)fail('Belief evolution requires a beliefEvents array (empty when none).');
+        const history=(state.beliefLedger||[]).slice(),used=new Set(history.map(e=>e.id)),facts=epistemicFacts(cfg,npcs);
+        const validId=x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
+        let last=-1;
+        for(const e of entries){
+          if(!e||!validId(e.id)||used.has(e.id)||!validId(e.topicId)||!actors.has(e.actorId)||e.actorId==='pc'||npcs.find(n=>n.id===e.actorId)?.status==='dead'||typeof e.proposition!=='string'||!e.proposition.trim()||e.proposition.length>600||!continuityEvidence(e.evidence,prose)||String(prose).indexOf(e.evidence)!==String(prose).lastIndexOf(e.evidence)||!['report','attitude','resolve'].includes(e.kind))fail('Invalid or duplicate belief event.');
+          const position=String(prose).indexOf(e.evidence);
+          if(position<last)fail('Belief evidence must follow narrative order.');last=position;used.add(e.id);
+          const prior=beliefViews({beliefLedger:history},e.actorId).find(v=>v.topicId===e.topicId);
+          if(prior&&continuityText(prior.proposition)!==continuityText(e.proposition))fail('Belief topic proposition cannot be rewritten.');
+          if(beliefViews({beliefLedger:history},e.actorId).some(v=>v.topicId!==e.topicId&&continuityText(v.proposition)===continuityText(e.proposition)))fail('Reuse the original belief topic.');
+          if(!continuityContains(e.evidence,e.proposition)&&e.kind!=='resolve')fail('Belief event requires its proposition in exact evidence.');
+          shared([e.actorId],e.evidence);
+          if(e.kind==='report'){
+            if(!actors.has(e.sourceId)||e.sourceId===e.actorId||!speech.some(s=>s.speakerId===e.sourceId&&s.quote===e.evidence)||e.stance!==undefined||e.factId!==undefined)fail('Report requires an attributed source and must not assign belief.');
+            shared([e.sourceId,e.actorId],e.evidence);
+          }else{
+            if(e.sourceId!==undefined||quotes.some(q=>q.text.includes(e.evidence)||e.evidence.includes(q.text)))fail('Internal belief changes require non-dialogue evidence.');
+            if(e.kind==='attitude'){
+              if(prior?.status==='resolved'||!['believes','suspects','rejects','uncertain'].includes(e.stance)||e.factId!==undefined)fail('Invalid belief attitude or resolved topic.');
+              if(prior?.status===e.stance)fail('Unchanged attitude does not require a new event.');
+            }else{
+              const f=facts.find(x=>x.id===e.factId),grant=accepted.get(e.actorId+'::'+e.factId);
+              const known=f&&continuityKnown(f,e.actorId,npcs),fresh=grant&&String(prose).indexOf(grant.evidence)+grant.evidence.length<=position;
+              const factText=f?.text||grant?.text;
+              if(!prior||prior.status==='resolved'||e.stance!==undefined||(!known&&!fresh)||!factText||!continuityContains(e.evidence,factText)||!continuityContains(e.evidence,e.proposition))fail('Resolution requires a prior belief and established or newly acquired knowledge with explicit comparison evidence.');
+            }
+          }
+          // Do not let a subjective ledger become a route for sealed truth.
+          for(const f of facts){
+            if(continuityKnown(f,e.actorId,npcs))continue;
+            const grant=accepted.get(e.actorId+'::'+f.id);
+            if(grant&&String(prose).indexOf(grant.evidence)+grant.evidence.length<=position)continue;
+            if((f.mentions||[]).some(m=>continuityContains(e.proposition,m))||epistemicMatches(e.proposition,f.affirmationPatterns))fail('Unproven private fact in subjective information: '+f.id+'.');
+          }
+          history.push({...e,turn:state.turnCount+1});
+        }
+      }
+      function applyBeliefEvents(prior,next,patch,turn,events){
+        if(!continuityPolicy(prior).beliefEvolution)return;
+        const entries=(patch.continuityEvidence?.beliefEvents||[]).map(e=>({id:e.id,actorId:e.actorId,topicId:e.topicId,proposition:e.proposition,kind:e.kind,evidence:e.evidence,...(e.sourceId!==undefined?{sourceId:e.sourceId}:{}),...(e.stance!==undefined?{stance:e.stance}:{}),...(e.factId!==undefined?{factId:e.factId}:{}),turn}));
+        events.beliefChanges=entries;
+        if(entries.length)next.beliefLedger=[...(prior.beliefLedger||[]),...entries];
+      }
+      function beliefReviewKey(e){return verificationCanonical([e.actorId,continuityText(e.proposition),e.kind,e.sourceId||null,e.stance||null,e.factId||null,e.evidence]);}
       function validateContinuity(state,npcs,patch,prose){
         const cfg=continuityPolicy(state);
+        if(Object.prototype.hasOwnProperty.call(patch,'beliefLedger')||Object.prototype.hasOwnProperty.call(patch,'beliefEvolution'))throw Error('Continuity: Narrator cannot modify the belief ledger directly.');
         if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');return;}
         const fail=msg=>{throw Error('Continuity: '+msg);};
         if(Object.prototype.hasOwnProperty.call(patch,'continuity')||Object.prototype.hasOwnProperty.call(patch,'powerGrowth')||Object.prototype.hasOwnProperty.call(patch.pc||{},'powerGrowth'))fail('Narrator cannot modify owner-managed facts or power ledger.');
@@ -423,6 +489,7 @@ function planRestore(t,body,now){
           accepted.set(g.npcId+'::'+g.id,g);
         }
         validateEpistemic(cfg,state,npcs,patch,prose,quotes,speech,actors,accepted,shared,fail);
+        validateBeliefEvents(cfg,state,npcs,patch,prose,actors,speech,quotes,shared,accepted,fail);
         const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda,...Object.values(n.profile||{})]);
         if(patch.publicEvent){if(!continuityEvidence(audit.publicEvidence,prose))fail('Public event needs exact chapter evidence.');for(const id of patch.witnesses||[])shared([id],audit.publicEvidence);}
         if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
@@ -516,6 +583,7 @@ function continuityPriorNpcs(t,campaignId,snapshot){
 function verifyContinuityCommit(t,old,r,n,u){
   need(stable(r.state.continuity)===stable(old.state.continuity),'Continuity policy cannot change during a turn');
   const cfg=continuityPolicy(old.state);
+  if(!cfg.beliefEvolution)need(stable(r.state.beliefLedger)===stable(old.state.beliefLedger),'Belief ledger cannot change outside enabled mode');
   if(!cfg.enabled){need(!old.state.powerGrowth?.enabled&&stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Growth requires strict continuity; policy is immutable during turns');return;}
   const prior=continuityPriorNpcs(t,r.id,null);
   validateContinuity(old.state,prior,u.statePatch,u.prose);
@@ -523,6 +591,8 @@ function verifyContinuityCommit(t,old,r,n,u){
   const expected=JSON.parse(JSON.stringify(old.state)),p=u.statePatch,events={};
   expected.time={...expected.time,day:p.time.day,timeOfDay:p.time.timeOfDay,location:p.time.location};
   applyContinuityTime(old.state,expected,p,u.turnNumber,events);
+  applyBeliefEvents(old.state,expected,p,u.turnNumber,events);
+  need(stable(r.state.beliefLedger)===stable(expected.beliefLedger)&&stable(u.events?.beliefChanges)===stable(events.beliefChanges),'Belief ledger or receipt mismatch');
   applyGrowth(old.state,expected,events,u.turnNumber);
   need(stable(r.state.powerGrowth)===stable(expected.powerGrowth)&&stable(u.events?.powerGrowth)===stable(events.powerGrowth),'Power growth receipt or state mismatch');
   for(const k of ['time','continuityClock','activityLedger'])need(stable(r.state[k])===stable(expected[k]),'Continuity state mismatch: '+k);
@@ -621,7 +691,7 @@ function planMutation(t,b,now){
     if(old.state.powerGrowth){need(stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Cannot reset active power growth');}
     else if(r.state.powerGrowth){need(r.state.preset==='dragon-ball'||r.state.world==='Dragon Ball','Power growth is only supported for Dragon Ball');need(stable(r.state.powerGrowth)===stable(growthSeed(r.state.powerGrowth,old.state.turnCount)),'Invalid growth activation');}
     if(r.state.powerGrowth?.enabled)need(r.state.continuity?.enabled===true,'Power growth requires strict continuity');
-    for(const k of ['continuityClock','activityLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
+    for(const k of ['continuityClock','activityLedger','beliefLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
     put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
   }else if(b.action==='editNpcs'){
     need(key(b.campaignId)&&value(t.App_Campaigns,b.campaignId)&&Array.isArray(b.npcs)&&b.npcs.length<=256&&obj(b.expectedNpcs),'Invalid NPC edit');
@@ -666,7 +736,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,beliefEvolution:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
