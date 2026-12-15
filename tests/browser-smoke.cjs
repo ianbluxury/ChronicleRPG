@@ -77,6 +77,47 @@ const fs=require('node:fs');
    assert.equal(await page.evaluate(()=>App.campaign.state.turnCount),30);
    assert.equal(await page.evaluate(()=>App.campaign.state.pc.hp),100);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+
+   // A second entirely disposable save tests rejected-draft repair, earned
+   // training progression, persistence and rollback through the actual UI.
+   await page.evaluate(()=>{
+     const data=JSON.parse(localStorage.getItem('chronicle_rpg_preview_store_v2'));
+     const form={preset:'dragon-ball',world:'Dragon Ball',name:'QA Saiyan',age:'18',look:'A traveler.',powers:'Gravity training.',background:'A synthetic traveler.',goals:'Train.',startingPoint:'QA Chamber'};
+     const {state,npcs}=RPGEngine.buildOpeningState(form,{time:{day:1,timeOfDay:'Morning',location:'QA Chamber'},pc:{},npcs:[],present:[],chronicle:'The traveler arrives.'});
+     state.time.minuteOfDay=600;
+     state.continuity=RPGEngine.continuityConfig({enabled:true,facts:[{id:'anatomy',text:'The traveler has one head.',audience:['public'],mentions:[],forbidden:['grows a second head']}]});
+     state.powerGrowth=RPGEngine.growthSeed({enabled:true,baselinePower:5000000,effectiveHours:7,referenceGravity:10,maximumGravity:1000},1);
+     data.campaigns.growthqa={id:'growthqa',world:'Dragon Ball',title:'Disposable growth QA',state};
+     data.characters.growthqa=npcs;
+     data.turns.growthqa=[{id:'growthqa-t1',turnNumber:1,mode:'opening',playerInput:'',prose:'The traveler arrives.',statePatch:null,snapshot:null,events:{}}];
+     localStorage.setItem('chronicle_rpg_preview_store_v2',JSON.stringify(data));
+   });
+   await page.reload();
+   await page.locator('[data-home-load="growthqa"]').click();
+   await page.waitForFunction(()=>App.campaign?.id==='growthqa');
+   const blocked=await page.evaluate(async()=>{
+     const p={time:{day:1,timeOfDay:'Morning',location:'QA Chamber',minuteOfDay:610},pc:{},npcs:[],present:[],chronicle:'Training.'};
+     return await finalizeRawReply('The traveler grows a second head.\n<<<STATE>>>\n'+JSON.stringify(p),'do','Train.');
+   });
+   assert.equal(blocked,false);
+   await page.locator('#continuityRepairText').waitFor({state:'visible'});
+   assert.equal(await page.evaluate(()=>App.campaign.state.turnCount),1);
+   const corrected='The traveler trained for three hours at 1,000G and recovered.';
+   const patch={time:{day:1,timeOfDay:'Afternoon',location:'QA Chamber',minuteOfDay:780},pc:{},npcs:[],present:[],chronicle:'Completed gravity training.',continuityEvidence:{activities:[{id:'gravity-qa-1',actorId:'pc',kind:'training',certainty:'exact',minutes:180,gravity:1000,intensity:'intensive',productive:true,recovered:true,evidence:corrected}]}};
+   await page.locator('#continuityRepairText').fill(corrected+'\n<<<STATE>>>\n'+JSON.stringify(patch));
+   await page.locator('#saveContinuityRepair').click();
+   await page.waitForFunction(()=>App.campaign?.state.turnCount===2);
+   assert.equal(await page.evaluate(()=>App.campaign.state.powerGrowth.basePower),5880000);
+   assert.equal(await page.evaluate(()=>App.turns.at(-1).events.manualContinuityRepair),true);
+   await page.reload();
+   await page.locator('[data-home-load="growthqa"]').click();
+   await page.waitForFunction(()=>App.campaign?.id==='growthqa');
+   assert.equal(await page.evaluate(()=>App.campaign.state.powerGrowth.basePower),5880000);
+   assert.equal(await page.evaluate(()=>undoLastTurn()),true);
+   assert.equal(await page.evaluate(()=>App.campaign.state.powerGrowth.basePower),5638000);
+   assert.equal(await page.evaluate(()=>App.campaign.state.activityLedger),undefined);
+   console.log(name+' strict continuity, repair, growth, reload and undo passed');
+
    assert.deepEqual(errors,[]);
    console.log(name+' mobile viewport smoke passed (synthetic only)');
   }finally{await browser.close();}
