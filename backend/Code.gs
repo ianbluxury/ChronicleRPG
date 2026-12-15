@@ -192,8 +192,11 @@ function planRestore(t,body,now){
         const patterns=a=>Array.isArray(a)&&a.length<=16&&a.every(p=>Array.isArray(p)&&p.length>=2&&p.length<=8&&p.every(g=>Array.isArray(g)&&g.length>=1&&g.length<=16&&g.every(x=>txt(x,120)&&/[\p{L}\p{N}]/u.test(x))));
         if(v.epistemicAudit!==undefined&&typeof v.epistemicAudit!=='boolean')throw Error('Invalid epistemic audit setting');
         if(v.epistemicAudit===true&&!v.enabled)throw Error('Epistemic audit requires strict continuity');
+        if(v.independentVerification!==undefined&&typeof v.independentVerification!=='boolean')throw Error('Invalid independent verification setting');
+        if(v.independentVerification===true&&(!v.enabled||v.epistemicAudit!==true))throw Error('Independent verification requires epistemic audit');
+        if(v.verificationModel!==undefined&&(typeof v.verificationModel!=='string'||v.verificationModel.length>200||!v.verificationModel.trim()||v.independentVerification!==true))throw Error('Invalid verification model');
         const seen=new Set();
-        return {enabled:v.enabled,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),facts:v.facts.map(f=>{
+        return {enabled:v.enabled,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),...(v.independentVerification===true?{independentVerification:true,...(v.verificationModel?{verificationModel:v.verificationModel.trim()}:{} )}:{}),facts:v.facts.map(f=>{
           if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240)||!strings(f.knownDenials||[],240))throw Error('Invalid or duplicate continuity fact');
           if((f.denialPatterns!==undefined||f.affirmationPatterns!==undefined)&&(!v.epistemicAudit||!patterns(f.denialPatterns||[])||!patterns(f.affirmationPatterns||[])))throw Error('Invalid epistemic patterns');
           seen.add(f.id);
@@ -309,6 +312,48 @@ function planRestore(t,body,now){
             if(knownAt(f,n.id,Infinity)&&fields.some(x=>epistemicMatches(x,f.denialPatterns)))fail('Knowledge regression in '+n.id+' state: '+f.id+'.');
           }
         }
+      }
+      // The receipt is an integrity check, not independent-provider attestation.
+      function verificationCanonical(v){
+        if(Array.isArray(v))return '['+v.map(verificationCanonical).join(',')+']';
+        if(v&&typeof v==='object')return '{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+verificationCanonical(v[k])).join(',')+'}';
+        return JSON.stringify(v);
+      }
+      function verificationDigest(v){
+        const s=verificationCanonical(v);let a=2166136261,b=0x9e3779b9;
+        for(let i=0;i<s.length;i++){a=Math.imul(a^s.charCodeAt(i),16777619);b=Math.imul(b^s.charCodeAt(i),2246822519);}
+        return (a>>>0).toString(16).padStart(8,'0')+(b>>>0).toString(16).padStart(8,'0');
+      }
+      function verificationParagraphs(prose){return String(prose).split(/\n\s*\n/).map(x=>x.trim()).filter(Boolean);}
+      function verificationGrantKey(g){return verificationCanonical([g.npcId,continuityText(g.text),g.source,g.sourceId||null]);}
+      function validateVerificationReport(state,npcs,patch,prose,report){
+        const fail=m=>{throw Error('Verification: '+m);};
+        if(!report||typeof report!=='object'||Array.isArray(report)||report.version!==1||!Array.isArray(report.findings)||!Array.isArray(report.paragraphs)||!Array.isArray(report.speech)||!Array.isArray(report.thoughts)||!Array.isArray(report.acquisitions))fail('Invalid independent review schema.');
+        const paragraphs=verificationParagraphs(prose);
+        if(paragraphs.length>128||report.paragraphs.length!==paragraphs.length||report.paragraphs.some((p,i)=>!p||p.index!==i||p.excerpt!==paragraphs[i]||p.status!=='reviewed'))fail('Incomplete or mismatched paragraph review.');
+        if(report.findings.length>128||report.findings.some(f=>!f||typeof f.reason!=='string'||!f.reason.trim()||f.reason.length>600||!continuityEvidence(f.excerpt,prose)))fail('Invalid independent findings.');
+        if(report.findings.length)fail(report.findings.map(f=>f.reason).join(' | ').slice(0,1400));
+        if(report.acquisitions.length>128||report.acquisitions.some(g=>!g||typeof g.npcId!=='string'||typeof g.text!=='string'||!g.text.trim()||!['witness','communication','self'].includes(g.source)||!continuityEvidence(g.evidence,prose)||(g.source==='communication'&&typeof g.sourceId!=='string')))fail('Invalid independent acquisition evidence.');
+        const grants=(patch.knowledge||[]).map(verificationGrantKey).sort(),reviewed=report.acquisitions.map(verificationGrantKey).sort();
+        if(new Set(reviewed).size!==reviewed.length||verificationCanonical(grants)!==verificationCanonical(reviewed))fail('Narrator and independent review disagree about newly acquired knowledge.');
+        const original=patch.continuityEvidence||{};
+        const claimKey=c=>verificationCanonical([c.factId,c.stance]);
+        const normalizeClaims=s=>verificationCanonical((s.claims||[]).map(claimKey).sort());
+        if(report.speech.length!==(original.speech||[]).length||report.speech.some((s,i)=>{const o=original.speech[i];return !s||!o||s.speakerId!==o.speakerId||s.quote!==o.quote||s.quoteIndex!==o.quoteIndex||!Array.isArray(s.claims)||s.claims.some(c=>!c||typeof c!=='object')||normalizeClaims(s)!==normalizeClaims(o);}))fail('Narrator and independent review disagree about dialogue claims or attribution.');
+        const reviewedPatch={...patch,continuityEvidence:{...original,speech:report.speech,thoughts:report.thoughts}};
+        validateContinuity(state,npcs,reviewedPatch,prose);
+        const mental=x=>[...new Set((x||[]).flatMap(m=>(m.claims||[]).map(c=>verificationCanonical([m.actorId,c.factId,c.stance]))))].sort();
+        if(verificationCanonical(mental(original.thoughts))!==verificationCanonical(mental(report.thoughts)))fail('Narrator and independent review disagree about non-dialogue knowledge claims.');
+        return true;
+      }
+      function makeVerificationReceipt(state,turn,report,reviewer,attempts){
+        return {version:1,priorTurn:state.turnCount,attempts,reviewer,report,draftDigest:verificationDigest([turn.mode,turn.playerInput,turn.prose,turn.statePatch])};
+      }
+      function verifyNarrativeReceipt(state,npcs,turn){
+        if(!continuityPolicy(state).independentVerification)return;
+        const v=turn.events?.narrativeVerification;
+        if(!v||v.version!==1||v.priorTurn!==state.turnCount||![1,2].includes(v.attempts)||typeof v.reviewer!=='string'||!v.reviewer.trim()||v.reviewer.length>300||v.draftDigest!==verificationDigest([turn.mode,turn.playerInput,turn.prose,turn.statePatch]))throw Error('Verification: Missing or stale narrative review receipt.');
+        validateVerificationReport(state,npcs,turn.statePatch,turn.prose,v.report);
       }
       function validateContinuity(state,npcs,patch,prose){
         const cfg=continuityPolicy(state);
@@ -474,6 +519,7 @@ function verifyContinuityCommit(t,old,r,n,u){
   if(!cfg.enabled){need(!old.state.powerGrowth?.enabled&&stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Growth requires strict continuity; policy is immutable during turns');return;}
   const prior=continuityPriorNpcs(t,r.id,null);
   validateContinuity(old.state,prior,u.statePatch,u.prose);
+  verifyNarrativeReceipt(old.state,prior,u);
   const expected=JSON.parse(JSON.stringify(old.state)),p=u.statePatch,events={};
   expected.time={...expected.time,day:p.time.day,timeOfDay:p.time.timeOfDay,location:p.time.location};
   applyContinuityTime(old.state,expected,p,u.turnNumber,events);
@@ -594,6 +640,7 @@ function planMutation(t,b,now){
     const old=value(t.App_Turns,b.turnId);
     const camp=value(t.App_Campaigns,b.campaignId);
     need(camp&&old&&old.campaign_id===b.campaignId&&old.turnNumber===camp.state.turnCount&&old.prose===b.expectedProse,'Latest chapter changed; reload');
+    need(!old.events?.narrativeVerification&&!camp.state.continuity?.independentVerification,'Verified chapters require undo and replay, not prose-only editing');
     if(old.snapshot){const prior=restoreCampaignSnapshot(old.snapshot,camp.state);if(continuityPolicy(prior).enabled){need(t.App_Characters,'Continuity review requires character records');validateContinuity(prior,continuityPriorNpcs(t,camp.id,old.snapshot),old.statePatch,b.prose);}}
     put('App_Turns',b.turnId,{...old,prose:b.prose});
   }else if(b.action==='setPortrait'){
@@ -619,7 +666,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
