@@ -331,6 +331,7 @@ function planRestore(t,body,now){
           return prior.powerGrowth;
         }
         if(v==null)return null;
+        if(prior.preset!=='dragon-ball'&&prior.world!=='Dragon Ball')throw Error('Saiyan growth is only supported for Dragon Ball.');
         return growthSeed(v,prior.turnCount);
       }
       function applyGrowth(prior,next,events,turn){
@@ -463,7 +464,7 @@ function planMutation(t,b,now){
     need(stable(r.state.chronicle)===stable(old.state.chronicle),'Manual edits cannot rewrite chronicle history');
     continuityConfig(r.state.continuity);
     if(old.state.powerGrowth){need(stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Cannot reset active power growth');}
-    else if(r.state.powerGrowth){need(r.state.preset==='dragonball'||r.state.world==='Dragon Ball','Power growth is only supported for Dragon Ball');need(stable(r.state.powerGrowth)===stable(growthSeed(r.state.powerGrowth,old.state.turnCount)),'Invalid growth activation');}
+    else if(r.state.powerGrowth){need(r.state.preset==='dragon-ball'||r.state.world==='Dragon Ball','Power growth is only supported for Dragon Ball');need(stable(r.state.powerGrowth)===stable(growthSeed(r.state.powerGrowth,old.state.turnCount)),'Invalid growth activation');}
     if(r.state.powerGrowth?.enabled)need(r.state.continuity?.enabled===true,'Power growth requires strict continuity');
     for(const k of ['continuityClock','activityLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
     put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
