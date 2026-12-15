@@ -2656,17 +2656,18 @@
             const source=npcMap.get(sourceId);
             const old=(prior.get(sourceId)?.intelligence?.knowledge||[]).find(f=>f.id===factId&&normalizeKey(f.text)===normalizeKey(text));
             allowed=sourceId!==id&&!!source&&source.status!=='dead'&&sceneIds.has(id)&&sceneIds.has(sourceId)&&!!old;
-            if(continuity?.enabled){const f=continuity.facts.find(x=>x.id===factId);if(f&&continuityKnown(f,sourceId,previousNpcs)&&sceneIds.has(id)&&(sourceId==='pc'||sceneIds.has(sourceId)))allowed=true;}
+            if(continuity?.enabled){const f=continuity.facts.find(x=>x.id===factId);if(f&&continuityKnown(f,sourceId,previousNpcs))allowed=true;}
           }else if(fact.source==='self'){
             // Off-screen facts require an explicit activity in the same state patch.
             const update=(patch.npcs||[]).find(n=>resolve(n.id)===id);
             allowed=!!update?.profile?.activity;
           }
+          if(continuity?.enabled)allowed=true; // prevalidated against exact scene evidence
           if(!allowed)continue;
           touch(id);
           npc.intelligence=npc.intelligence||{};
           const list=npc.intelligence.knowledge||(npc.intelligence.knowledge=[]);
-          list.push({id:factId,text:text.slice(0,600),source:fact.source,sourceId,turn});
+          list.push({id:factId,text:text.slice(0,600),source:fact.source,sourceId,turn,...(continuity?.enabled?{continuityVerified:true,evidence:fact.evidence}:{})});
           events.knowledge.push({npcId:id,factId,source:fact.source,sourceId});
         }
       }
@@ -2861,13 +2862,7 @@
           }
         }
 
-        if(strict){
-          const priorMinute=campaignState.time?.minuteOfDay,minute=patch.time?.minuteOfDay;
-          if(Number.isSafeInteger(minute))nextState.time.minuteOfDay=minute;
-          else delete nextState.time.minuteOfDay;
-          events.elapsedMinutes=Number.isSafeInteger(priorMinute)&&Number.isSafeInteger(minute)?(nextState.time.day-campaignState.time.day)*1440+minute-priorMinute:null;
-          events.activities=deepClone(patch.continuityEvidence?.activities||[]);
-        }
+        if(strict)applyContinuityTime(campaignState,nextState,patch,turnNumber,events);
         const pc = nextState.pc;
         if (patch.pc && typeof patch.pc === 'object') {
           if(patch.pc.combatProfile&&!pc.combatProfile)pc.combatProfile=deepClone(patch.pc.combatProfile);
@@ -3122,7 +3117,7 @@
         // The explicit end-of-scene roster is authoritative. Names in prose and off-screen
         // updates must never silently grant physical presence or witness knowledge.
         nextState.present = nextState.present.filter(id => npcMap.has(id) && npcMap.get(id).status !== 'dead');
-        const sceneIds = new Set([...(campaignState.present || []), ...nextState.present]);
+        const sceneIds = new Set([...(campaignState.present || []), ...nextState.present, ...(strict?(patch.continuityEvidence?.scenes||[]).flatMap(x=>x.participants).filter(id=>npcMap.has(id)):[])]);
         const pubEv = typeof patch.publicEvent === 'string' ? patch.publicEvent.trim() : '';
         if (pubEv && Array.isArray(patch.witnesses)) {
           const witnessed = new Set();
@@ -3137,7 +3132,7 @@
               touchedNpcsBefore[id]=original?deepClone(original):null;
             }
             npc.memories=Array.isArray(npc.memories)?npc.memories:[];
-            if (!npc.memories.some(m=>m.turn===turnNumber)) npc.memories.push({turn:turnNumber,text:'[Witnessed] '+pubEv,witnessed:true});
+            if (!npc.memories.some(m=>m.turn===turnNumber)) npc.memories.push({turn:turnNumber,text:'[Witnessed] '+pubEv,witnessed:true,...(strict?{evidence:patch.continuityEvidence.publicEvidence,subjective:true}:{})});
             if(!upsertedNpcs.includes(id))upsertedNpcs.push(id);
           }
         }
@@ -3449,11 +3444,16 @@
       function continuityContains(a,b){return continuityText(a).includes(continuityText(b));}
       function continuityKnown(f,id,npcs){
         return f.audience.includes('public')||f.audience.includes(id)||
-          (npcs.find(n=>n.id===id)?.intelligence?.knowledge||[]).some(k=>k.id===f.id&&continuityText(k.text)===continuityText(f.text));
+          (npcs.find(n=>n.id===id)?.intelligence?.knowledge||[]).some(k=>k.continuityVerified===true&&k.id===f.id&&continuityText(k.text)===continuityText(f.text));
       }
       function continuityScene(state,npcs,turns){
         const present=new Set(state.present||[]),location=String(state.time?.location||'');
-        return (turns||[]).filter(t=>t.statePatch?.time?.location===location&&[...present].every(id=>(t.statePatch?.present||[]).includes(id)));
+        return (turns||[]).filter((t,i,all)=>{
+          const prior=t.snapshot?.campaignState||{time:all[i-1]?.statePatch?.time,present:all[i-1]?.statePatch?.present};
+          const end=t.statePatch;
+          return prior.time?.location===location&&end?.time?.location===location&&[...present].every(id=>(prior.present||[]).includes(id)&&(end.present||[]).includes(id))&&
+            !(end.continuityEvidence?.scenes||[]).some(x=>x.location!==location||[...present].some(id=>!x.participants.includes(id)));
+        });
       }
       function continuityEvidence(e,prose){return typeof e==='string'&&e.trim().length>=3&&e.length<=1200&&String(prose||'').includes(e);}
       function continuityQuotes(prose){return [...String(prose||'').matchAll(/“([^”\n]+)”|"([^"\n]+)"/g)].map(m=>({text:m[1]||m[2],index:m.index}));}
@@ -3468,7 +3468,20 @@
         for(const n of patch.npcs||[])if(n.status!=='dead')alive.add(n.id);
         const actors=new Set(['pc',...[...(state.present||[]),...(patch.present||[])].filter(id=>alive.has(id))]);
         const list=key=>{const a=audit[key]??[];if(!Array.isArray(a)||a.length>128)fail('Invalid '+key+' evidence.');return a;};
-        const speech=list('speech'),activities=list('activities'),quotes=continuityQuotes(prose);
+        const speech=list('speech'),activities=list('activities'),quotes=continuityQuotes(prose),scenes=list('scenes');
+        const start=new Set(['pc',...(state.present||[])]),end=new Set(['pc',...(patch.present||[])]);
+        let lastSceneEnd=-1;
+        for(const scene of scenes){
+          if(!scene||typeof scene.location!=='string'||!scene.location.trim()||scene.location.length>600||!Array.isArray(scene.participants)||!scene.participants.length||scene.participants.length>128||new Set(scene.participants).size!==scene.participants.length||!scene.participants.every(id=>alive.has(id)||id==='pc')||!continuityEvidence(scene.excerpt,prose))fail('Invalid scene evidence.');
+          const i=String(prose).indexOf(scene.excerpt);
+          if(i<lastSceneEnd||String(prose).indexOf(scene.excerpt,i+1)!==-1)fail('Scene excerpts must be unique and ordered.');
+          lastSceneEnd=i+scene.excerpt.length;
+          for(const id of scene.participants)actors.add(id);
+        }
+        const sameScene=(ids,evidence)=>scenes.length?scenes.some(x=>ids.every(id=>x.participants.includes(id))&&x.excerpt.includes(evidence)):
+          state.time?.location===patch.time?.location&&(ids.every(id=>start.has(id))||ids.every(id=>end.has(id)));
+        const shared=(ids,e)=>{if(!sameScene(ids,e))fail('No shared scene evidence for '+ids.join(', ')+'.');};
+        for(const s of speech)if(s&&scenes.length)shared([s.speakerId],s.quote);
         for(const s of speech)if(!s||!actors.has(s.speakerId)||!continuityEvidence(s.quote,prose)||!quotes.some(q=>q.text===s.quote))fail('Speech evidence must match quoted dialogue and a scene participant.');
         const old=state.time||{},t=patch.time||{},period={dawn:0,morning:1,noon:2,afternoon:3,evening:4,night:5,midnight:6};
         const prev=period[String(old.timeOfDay).toLowerCase()],next=period[String(t.timeOfDay).toLowerCase()];
@@ -3476,11 +3489,15 @@
         const minute=t.minuteOfDay;
         if(minute!=null&&(!Number.isSafeInteger(minute)||minute<0||minute>1439))fail('Invalid minute of day.');
         if(minute!=null&&Number.isSafeInteger(old.minuteOfDay)&&t.day===old.day&&minute<old.minuteOfDay)fail('Exact clock moved backward.');
+        const anchor=state.continuityClock;
+        if(minute!=null&&anchor&&(t.day<anchor.day||(t.day===anchor.day&&minute<anchor.minuteOfDay)))fail('Exact clock predates the last confirmed anchor.');
         const elapsed=minute!=null&&Number.isSafeInteger(old.minuteOfDay)?(t.day-old.day)*1440+minute-old.minuteOfDay:null;
-        const totals=new Map(),activityKeys=new Set();
+        const totals=new Map(),activityKeys=new Set(),usedIds=new Set((state.activityLedger||[]).map(a=>a.id));
         for(const a of activities){
           if(!a||!actors.has(a.actorId)||!['training','travel','rest','other'].includes(a.kind)||!continuityEvidence(a.evidence,prose)||!['exact','estimated','unknown'].includes(a.certainty))fail('Activity needs a participant and exact chapter evidence.');
+          if(typeof a.id!=='string'||!/^[-a-z0-9_]{1,80}$/.test(a.id)||usedIds.has(a.id))fail('Activity needs a unique, unused stable ID.');usedIds.add(a.id);
           const key=a.actorId+'::'+a.evidence;if(activityKeys.has(key))fail('Duplicate activity evidence.');activityKeys.add(key);
+          if(scenes.length)shared([a.actorId],a.evidence);
           if(a.certainty==='unknown'){if(a.minutes!=null)fail('Unknown duration cannot contain minutes.');}
           else if(!Number.isSafeInteger(a.minutes)||a.minutes<1||a.minutes>525600)fail('Invalid activity duration.');
           if(a.gravity!=null&&(!Number.isFinite(a.gravity)||a.gravity<=0||a.gravity>1000000000))fail('Invalid training gravity.');
@@ -3494,6 +3511,8 @@
           if(g.source==='communication'){
             const sourceKnown=f?continuityKnown(f,g.sourceId,npcs):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.id===g.id&&continuityText(k.text)===continuityText(g.text));
             if(!actors.has(g.sourceId)||g.sourceId===g.npcId||!sourceKnown||!speech.some(s=>s.speakerId===g.sourceId&&s.quote===g.evidence))fail('Unsupported communication for '+g.id+'.');
+            shared([g.sourceId,g.npcId],g.evidence);
+            if(f&&f.mentions.length&&!f.mentions.some(m=>continuityContains(g.evidence,m)))fail('Disclosure lacks a registered fact marker: '+g.id+'.');
           }
           if(f){
             if(continuityText(g.text)!==continuityText(f.text))fail('Registered fact was redefined: '+g.id+'.');
@@ -3501,12 +3520,17 @@
           }
           if(!['witness','communication','self'].includes(g.source))fail('Invalid knowledge source.');
           if(g.source==='self'&&!(patch.npcs||[]).some(n=>n.id===g.npcId&&n.profile?.activity))fail('Self knowledge needs activity evidence.');
+          if(g.source!=='communication')shared([g.npcId],g.evidence);
+          if(accepted.has(g.npcId+'::'+g.id))fail('Duplicate knowledge grant.');
           accepted.set(g.npcId+'::'+g.id,g);
         }
         const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda]);
+        if(patch.publicEvent){if(!continuityEvidence(audit.publicEvidence,prose))fail('Public event needs exact chapter evidence.');for(const id of patch.witnesses||[])shared([id],audit.publicEvidence);}
+        if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
         for(const f of cfg.facts){
           for(const bad of f.forbidden)if([prose,...updates].some(v=>continuityContains(v,bad)))fail('Contradiction of '+f.id+': '+bad);
           if(!f.mentions.length||f.audience.includes('public'))continue;
+          if([patch.publicEvent,patch.rumor].some(v=>f.mentions.some(m=>continuityContains(v,m))))fail('Private registered fact cannot enter public event or rumor: '+f.id+'.');
           for(const q of quotes){
             if(!f.mentions.some(m=>continuityContains(q.text,m)))continue;
             const matches=speech.filter(s=>s.quote===q.text);
@@ -3519,7 +3543,19 @@
             if(!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private fact in '+n.id+' memory or agenda: '+f.id+'.');
           }
         }
-        for(const n of patch.npcs||[])if(n.memory&&(!actors.has(n.id)||!continuityEvidence(n.memoryEvidence,prose)))fail('NPC memory requires scene participation and exact chapter evidence: '+n.id+'.');
+        for(const n of patch.npcs||[])if(n.memory){
+          if(!actors.has(n.id)||!continuityEvidence(n.memoryEvidence,prose))fail('NPC memory requires scene participation and exact chapter evidence: '+n.id+'.');
+          if(scenes.length||state.time?.location!==patch.time?.location)shared([n.id],n.memoryEvidence);
+          if(/^Permanent continuity correction:/i.test(n.memory))fail('Only the owner may register permanent corrections.');
+        }
+      }
+      function applyContinuityTime(prior,next,patch,turn,events){
+        const oldMinute=prior.time?.minuteOfDay,minute=patch.time?.minuteOfDay;
+        if(Number.isSafeInteger(minute)){next.time.minuteOfDay=minute;next.continuityClock={day:next.time.day,minuteOfDay:minute,turn};}
+        else {delete next.time.minuteOfDay;if(!next.continuityClock&&Number.isSafeInteger(oldMinute))next.continuityClock={day:prior.time.day,minuteOfDay:oldMinute,turn:turn-1};}
+        events.elapsedMinutes=Number.isSafeInteger(oldMinute)&&Number.isSafeInteger(minute)?(next.time.day-prior.time.day)*1440+minute-oldMinute:null;
+        events.activities=(patch.continuityEvidence?.activities||[]).map(a=>({...a,turn}));
+        if(events.activities.length)next.activityLedger=[...(prior.activityLedger||[]),...events.activities.map(({evidence,...a})=>a)];
       }
       function continuityPrompt(state,npcs){
         const cfg=continuityPolicy(state);
@@ -3530,9 +3566,9 @@
         const views=actors.map(id=>({id,facts:cfg.facts.filter(f=>continuityKnown(f,id,npcs)).map(f=>({id:f.id,text:f.text}))}));
         return [...lines,'=== OWNER-MANAGED CONTINUITY GUARD ===',
           'The narrator may not change registered facts. Actor views are separate. A private fact absent from an actor view is not theirs to know without witnessed disclosure. Other narrator context is not actor knowledge.',
-          JSON.stringify({facts:cfg.facts,views}),
-          'For quoted dialogue mentioning registered private facts, emit continuityEvidence.speech [{speakerId,quote}] with exact dialogue without quotation marks; pc is the protagonist. Each knowledge grant requires exact prose evidence, and communication must identify the authorized source speaker and quote. Every non-null NPC memory requires memoryEvidence, an exact chapter substring; do not claim offscreen memories. Ordinary memories are subjective, not authority for knowledge grants.',
-          'Optional patch.time.minuteOfDay is an exact 0–1439 clock only when established; omit if unknown. continuityEvidence.activities [{actorId,kind,minutes,certainty,evidence,gravity}] records training/travel/rest/other; certainty exact/estimated/unknown; minutes null when unknown. No invented precision, no duplicate activity. Do not emit patch.continuity.'];
+          JSON.stringify({facts:cfg.facts.filter(f=>actors.some(id=>continuityKnown(f,id,npcs))),views}),
+          'For quoted dialogue mentioning registered private facts, emit continuityEvidence.speech [{speakerId,quote}] with exact dialogue without quotation marks; pc is the protagonist. Each knowledge grant requires exact prose evidence, and communication must identify the authorized source speaker and quote. Every non-null NPC memory requires memoryEvidence, an exact chapter substring. When travel, cutaways, or different groups are narrated, emit continuityEvidence.scenes [{location,participants,excerpt}] with ordered unique exact prose excerpts and IDs of actual participants; information transfers require source and recipient in the same scene. Ordinary memories are subjective, not authority for knowledge grants. For publicEvent/rumor, include publicEvidence/rumorEvidence exact prose substrings; never broadcast a registered private fact.',
+          'Optional patch.time.minuteOfDay is an exact 0–1439 clock only when established; omit if unknown. continuityEvidence.activities [{id,actorId,kind,minutes,certainty,evidence,gravity}] records a completed training/travel/rest/other segment; stable unique id, certainty exact/estimated/unknown; minutes null when unknown. No invented precision, no duplicate activity. Do not emit patch.continuity.',JSON.stringify({lastConfirmedClock:state.continuityClock||null,recentActivityIds:(state.activityLedger||[]).slice(-40).map(a=>a.id)})];
       }
 
       function buildTurnMessages(campaignState, npcs, recentTurns, mode, playerInput, globalRules) {
@@ -3950,6 +3986,7 @@
         continuityConfig,
         continuityScene,
         validateContinuity,
+        applyContinuityTime,
         recallEpisodes,
         archiveSearch,
         campaignBackup,
