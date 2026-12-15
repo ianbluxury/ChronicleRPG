@@ -4188,7 +4188,7 @@
         },
         async commitTurn(row, npcs, turn) {
           const capabilities = await callGas('ping');
-          if(row.state.continuity?.enabled&&(capabilities.protocol!==2||capabilities.atomicCommit!==true||capabilities.continuityGuard!==true||(row.state.powerGrowth?.enabled&&capabilities.powerGrowth!==true)))throw Error('Strict continuity requires the version-matched Drive backend. Nothing was written.');
+          if(row.state.continuity?.enabled&&(capabilities.protocol!==2||capabilities.atomicCommit!==true||capabilities.continuityGuard!==true||(row.state.continuity.facts?.some(f=>f.knownDenials?.length)&&capabilities.knowledgeRegressionGuard!==true)||(row.state.powerGrowth?.enabled&&capabilities.powerGrowth!==true)))throw Error('Strict continuity requires the version-matched Drive backend. Nothing was written.');
           if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
             await callGas('commitTurn', { row, npcs, turn });
             saveCampaign(row);for(const n of npcs||[])saveNpc(row.id,n);saveTurn(row.id,turn);
@@ -7340,7 +7340,7 @@
           if((growth?.enabled||App.campaign?.state?.powerGrowth?.enabled)&&!continuityConfig?.enabled)throw Error('Growth requires strict continuity.');
           if(continuityConfig?.enabled){
             const mode=$('setStorageMode').value;
-            if(mode==='gdrive'){const candidate=createGoogleDriveClient($('setAppsScriptUrl').value.trim(),$('setAppsScriptSecret').value.trim());const cap=await candidate.testConnection();if(cap.protocol!==2||cap.atomicCommit!==true||cap.continuityGuard!==true||(growth?.enabled&&cap.powerGrowth!==true))throw Error('Version-matched Drive backend required; no settings were saved.');}
+            if(mode==='gdrive'){const candidate=createGoogleDriveClient($('setAppsScriptUrl').value.trim(),$('setAppsScriptSecret').value.trim());const cap=await candidate.testConnection();if(cap.protocol!==2||cap.atomicCommit!==true||cap.continuityGuard!==true||(continuityConfig.facts?.some(f=>f.knownDenials?.length)&&cap.knowledgeRegressionGuard!==true)||(growth?.enabled&&cap.powerGrowth!==true))throw Error('Version-matched Drive backend required; no settings were saved.');}
             else if(mode!=='local')throw Error('Strict continuity is supported only in local storage or version-matched Drive.');
           }
         }catch(err){showToast('Continuity configuration: '+err.message,'error');return;}
