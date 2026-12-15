@@ -4128,6 +4128,7 @@
         },
         async commitTurn(row, npcs, turn) {
           const capabilities = await callGas('ping');
+          if(row.state.continuity?.enabled&&(capabilities.protocol!==2||capabilities.atomicCommit!==true||capabilities.continuityGuard!==true))throw Error('Strict continuity requires the version-matched Drive backend. Nothing was written.');
           if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
             await callGas('commitTurn', { row, npcs, turn });
             saveCampaign(row);for(const n of npcs||[])saveNpc(row.id,n);saveTurn(row.id,turn);
@@ -7271,7 +7272,14 @@
       }
       if (e.target.id === 'saveSettingsBtn') {
         let continuityConfig=null;
-        try{if($('setContinuity'))continuityConfig=RPGEngine.continuityConfig(JSON.parse($('setContinuity').value));}catch(err){showToast('Continuity configuration: '+err.message,'error');return;}
+        try{
+          if($('setContinuity'))continuityConfig=RPGEngine.continuityConfig(JSON.parse($('setContinuity').value));
+          if(continuityConfig?.enabled){
+            const mode=$('setStorageMode').value;
+            if(mode==='gdrive'){const candidate=createGoogleDriveClient($('setAppsScriptUrl').value.trim(),$('setAppsScriptSecret').value.trim());const cap=await candidate.testConnection();if(cap.protocol!==2||cap.atomicCommit!==true||cap.continuityGuard!==true)throw Error('Version-matched Drive backend required; no settings were saved.');}
+            else if(mode!=='local')throw Error('Strict continuity is supported only in local storage or version-matched Drive.');
+          }
+        }catch(err){showToast('Continuity configuration: '+err.message,'error');return;}
         App.settings = {
           storageMode: $('setStorageMode').value,
           appsScriptUrl: $('setAppsScriptUrl').value.trim(),
@@ -7441,6 +7449,7 @@
         const lt = RPGEngine.deepClone(App.turns[App.turns.length - 1]);
         lt.prose = edited;
         try {
+          if(lt.snapshot){const prior=RPGEngine.restoreCampaignSnapshot(lt.snapshot,App.campaign.state);if(prior.continuity?.enabled){const old=new Map(App.npcs.map(n=>[n.id,n]));for(const [id,n] of Object.entries(lt.snapshot.touchedNpcs||{})){if(n)old.set(id,n);else old.delete(id);}RPGEngine.validateContinuity(prior,[...old.values()],lt.statePatch,edited);}}
           await App.db.insertTurn(App.campaign.id, lt);
           App.turns[App.turns.length - 1].prose = edited;
           closeModal();
