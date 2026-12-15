@@ -54,6 +54,33 @@ function suite(html,backend){
   test("backend rejects policy mutation",()=>{const b=clone(body);b.row.state.continuity.enabled=false;reject(()=>plan(b),"policy cannot change")});
   test("backend rejects forged exact clock",()=>{const b=clone(body);b.row.state.continuityClock.minuteOfDay=700;reject(()=>plan(b),"Continuity state mismatch")});
   test("backend applies same dialogue guard",()=>reject(()=>B.validateContinuity(st,ns,{...p,continuityEvidence:{speech:[{speakerId:"ally",quote}]}},'Ally says, "'+quote+'"'),"no authorized knowledge"));
+
+  test("registered private fact cannot be smuggled through another fact ID",()=>reject(()=>E.validateContinuity(st,ns,{...p,knowledge:[{npcId:"ally",id:"alternate",text:fact.text,source:"witness",evidence:quote}]},quote),"another ID"));
+  test("registered private fact cannot be smuggled through NPC profile",()=>reject(()=>E.validateContinuity(st,ns,{...p,npcs:[{id:"ally",profile:{activity:"Investigating the private expedition"}}]},"Ally waits."),"Unproven private fact"));
+  test("owner anchor reproduces established power",()=>{const g=E.growthSeed({enabled:true,baselinePower:5000000,effectiveHours:7,referenceGravity:10,maximumGravity:1000},1);assert(g.basePower===5638000&&g.greatApePower===56380000)});
+  const growthState=clone(st);growthState.preset="dragonball";growthState.world="Dragon Ball";
+  growthState.powerGrowth=E.growthSeed({enabled:true,baselinePower:5000000,effectiveHours:7,referenceGravity:10,maximumGravity:1000},1);
+  const train={id:"growth-session-1",actorId:"pc",kind:"training",certainty:"exact",minutes:180,gravity:1000,intensity:"intensive",productive:true,recovered:true,evidence:"Hero trained for three hours at 1,000G and recovered."};
+  const gp={...p,time:{...p.time,minuteOfDay:780},continuityEvidence:{activities:[train]}};
+  const simulate=(q=gp,prior=growthState,prose=train.evidence,revision=2)=>E.applyTurnPatch(prior,ns,q,revision,prose);
+  test("known training earns exact deterministic growth",()=>{const r=simulate();assert(r.nextState.powerGrowth.basePower===5880000&&r.nextState.powerGrowth.effectiveHours===10&&r.events.powerGrowth.delta===242000);assert(r.snapshot.campaignState.powerGrowth.basePower===5638000);assert(growthState.powerGrowth.basePower===5638000)});
+  test("estimated duration earns no automatic growth",()=>{const r=simulate({...gp,continuityEvidence:{activities:[{...train,certainty:"estimated"}]}});assert(r.nextState.powerGrowth.basePower===5638000&&!r.events.powerGrowth)});
+  test("unconfirmed elapsed clock earns no automatic growth",()=>{const r=simulate({...gp,time:{day:1,timeOfDay:"Morning",location:"Harbor"}});assert(r.nextState.powerGrowth.basePower===5638000&&!r.events.powerGrowth)});
+  test("unrecovered effort earns no automatic growth",()=>{const r=simulate({...gp,continuityEvidence:{activities:[{...train,recovered:false}]}});assert(!r.events.powerGrowth)});
+  test("over-cap gravity earns no automatic growth",()=>{const r=simulate({...gp,continuityEvidence:{activities:[{...train,gravity:2000}]}});assert(!r.events.powerGrowth)});
+  test("ordinary non-training time earns no growth",()=>{const r=simulate({...gp,continuityEvidence:{activities:[{...train,kind:"rest"}]}});assert(!r.events.powerGrowth)});
+  test("training cannot receive same ID twice",()=>{const r=simulate();reject(()=>simulate({...gp,time:{...gp.time,minuteOfDay:960}},r.nextState,train.evidence,3),"unused stable ID")});
+  test("growth setup cannot reset an existing ledger",()=>reject(()=>E.growthSettings(growthState,{...growthState.powerGrowth,effectiveHours:0}),"cannot be reset"));
+  test("growth cannot be granted directly by narrator",()=>reject(()=>simulate({...gp,powerGrowth:{basePower:999999999}}),"owner-managed"));
+  test("authoritative structured power injected into prompt",()=>{const prompt=E.buildTurnMessages(growthState,ns,[],"do","Train.","").map(m=>m.content).join("\n");assert(prompt.includes("ENGINE-AUTHORITATIVE BATTLE POWER")&&prompt.includes("5638000"))});
+  const gr=simulate(),gold={id:"growth",world:"Dragon Ball",state:growthState},grow={...gold,state:gr.nextState};
+  const gt={id:"growth-t2",turnNumber:2,mode:"do",playerInput:"Train.",prose:train.evidence,statePatch:gp,events:gr.events,snapshot:gr.snapshot};
+  const tables={App_Campaigns:new Map([["growth",{value:gold,index:1}]]),App_Characters:new Map(ns.map((n,i)=>["growth::"+n.id,{value:{...n,campaign_id:"growth",row_key:"growth::"+n.id},index:i+1}])),App_Turns:new Map()};
+  const gb={row:grow,npcs:gr.upsertedNpcs,turn:gt},gplan=b=>B.planCommit(tables,b,"2026-01-01T00:00:00Z","growth");
+  test("backend independently accepts valid growth transaction",()=>assert(gplan(gb).writes.length===2));
+  test("backend rejects forged power amount",()=>{const b=clone(gb);b.row.state.powerGrowth.basePower=999999999;reject(()=>gplan(b),"Power growth receipt or state mismatch")});
+  test("backend rejects forged growth receipt",()=>{const b=clone(gb);b.turn.events.powerGrowth.delta=9000000;reject(()=>gplan(b),"Power growth receipt or state mismatch")});
+  test("backend prevents resetting active ledger through settings",()=>{const row=clone(gold);row.state.powerGrowth.effectiveHours=0;reject(()=>B.planMutation(tables,{action:"editCampaign",row,expectedState:gold.state},"2026-01-01T00:00:00Z"),"Cannot reset active power growth")});
   return passed;
 }
 const passed=suite(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),fs.readFileSync(path.join(__dirname,'../backend/Code.gs'),'utf8'));
