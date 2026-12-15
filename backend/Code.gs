@@ -216,9 +216,9 @@ function planRestore(t,body,now){
       function continuityQuotes(prose){return [...String(prose||'').matchAll(/“([^”\n]+)”|"([^"\n]+)"/g)].map(m=>({text:m[1]||m[2],index:m.index}));}
       function validateContinuity(state,npcs,patch,prose){
         const cfg=continuityPolicy(state);
-        if(!cfg.enabled)return;
+        if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');return;}
         const fail=msg=>{throw Error('Continuity: '+msg);};
-        if(Object.prototype.hasOwnProperty.call(patch,'continuity'))fail('Narrator cannot modify owner-managed facts.');
+        if(Object.prototype.hasOwnProperty.call(patch,'continuity')||Object.prototype.hasOwnProperty.call(patch,'powerGrowth')||Object.prototype.hasOwnProperty.call(patch.pc||{},'powerGrowth'))fail('Narrator cannot modify owner-managed facts or power ledger.');
         const audit=patch.continuityEvidence??{};
         if(typeof audit!=='object'||Array.isArray(audit))fail('Invalid evidence object.');
         const alive=new Set(npcs.filter(n=>n.status!=='dead').map(n=>n.id));
@@ -266,7 +266,7 @@ function planRestore(t,body,now){
           const f=cfg.facts.find(x=>x.id===g.id);
           if(!continuityEvidence(g.evidence,prose)||!actors.has(g.npcId)||g.npcId==='pc')fail('Knowledge grant needs a participant and exact chapter evidence.');
           if(g.source==='communication'){
-            const sourceKnown=f?continuityKnown(f,g.sourceId,npcs):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.id===g.id&&continuityText(k.text)===continuityText(g.text));
+            const sourceKnown=f?continuityKnown(f,g.sourceId,npcs):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.continuityVerified===true&&k.id===g.id&&continuityText(k.text)===continuityText(g.text));
             if(!actors.has(g.sourceId)||g.sourceId===g.npcId||!sourceKnown||!speech.some(s=>s.speakerId===g.sourceId&&s.quote===g.evidence))fail('Unsupported communication for '+g.id+'.');
             shared([g.sourceId,g.npcId],g.evidence);
             if(f&&f.mentions.length&&!f.mentions.some(m=>continuityContains(g.evidence,m)))fail('Disclosure lacks a registered fact marker: '+g.id+'.');
@@ -281,12 +281,13 @@ function planRestore(t,body,now){
           if(accepted.has(g.npcId+'::'+g.id))fail('Duplicate knowledge grant.');
           accepted.set(g.npcId+'::'+g.id,g);
         }
-        const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda]);
+        const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda,...Object.values(n.profile||{})]);
         if(patch.publicEvent){if(!continuityEvidence(audit.publicEvidence,prose))fail('Public event needs exact chapter evidence.');for(const id of patch.witnesses||[])shared([id],audit.publicEvidence);}
         if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
         for(const f of cfg.facts){
           for(const bad of f.forbidden)if([prose,...updates].some(v=>continuityContains(v,bad)))fail('Contradiction of '+f.id+': '+bad);
           if(!f.mentions.length||f.audience.includes('public'))continue;
+          for(const g of patch.knowledge||[])if(g.id!==f.id&&f.mentions.some(m=>continuityContains(g.text,m)))fail('Registered private fact cannot be introduced under another ID: '+f.id+'.');
           if([patch.publicEvent,patch.rumor].some(v=>f.mentions.some(m=>continuityContains(v,m))))fail('Private registered fact cannot enter public event or rumor: '+f.id+'.');
           for(const q of quotes){
             if(!f.mentions.some(m=>continuityContains(q.text,m)))continue;
@@ -296,7 +297,7 @@ function planRestore(t,body,now){
             if(!continuityKnown(f,id,npcs)&&!(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail(id+' has no authorized knowledge of '+f.id+'.');
           }
           for(const n of patch.npcs||[]){
-            if(![n.memory,n.agenda].some(v=>f.mentions.some(m=>continuityContains(v,m))))continue;
+            if(![n.memory,n.agenda,n.look,...Object.values(n.profile||{})].some(v=>f.mentions.some(m=>continuityContains(v,m))))continue;
             if(!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private fact in '+n.id+' memory or agenda: '+f.id+'.');
           }
         }
@@ -314,7 +315,47 @@ function planRestore(t,body,now){
         events.activities=(patch.continuityEvidence?.activities||[]).map(a=>({...a,turn}));
         if(events.activities.length)next.activityLedger=[...(prior.activityLedger||[]),...events.activities.map(({evidence,...a})=>a)];
       }
-
+      // Optional deterministic progression, anchored by the owner; no migration by inference.
+      function growthPower(baseline,hours){
+        return Math.round(baseline*Math.pow(1+hours/20,0.4)/1000)*1000;
+      }
+      function growthSeed(v,turn){
+        if(v==null)return null;
+        if(typeof v!=='object'||Array.isArray(v)||v.enabled!==true||!Number.isSafeInteger(v.baselinePower)||v.baselinePower<1000||v.baselinePower>1e12||!Number.isFinite(v.effectiveHours)||v.effectiveHours<0||v.effectiveHours>1e6||!Number.isFinite(v.referenceGravity)||v.referenceGravity<1||!Number.isFinite(v.maximumGravity)||v.maximumGravity<=v.referenceGravity||v.maximumGravity>1e6)throw Error('Invalid growth baseline, hours or gravity limits.');
+        const base=growthPower(v.baselinePower,v.effectiveHours);
+        return {version:1,enabled:true,baselinePower:v.baselinePower,effectiveHours:v.effectiveHours,referenceGravity:v.referenceGravity,maximumGravity:v.maximumGravity,basePower:base,greatApePower:base*10,activatedTurn:turn,lastCreditTurn:turn};
+      }
+      function growthSettings(prior,v){
+        if(prior.powerGrowth){
+          if(JSON.stringify(v)!==JSON.stringify(prior.powerGrowth))throw Error('Active growth ledger cannot be reset or edited in settings.');
+          return prior.powerGrowth;
+        }
+        if(v==null)return null;
+        return growthSeed(v,prior.turnCount);
+      }
+      function applyGrowth(prior,next,events,turn){
+        const g=prior.powerGrowth;if(!g?.enabled)return;
+        if(!prior.continuity?.enabled)throw Error('Continuity: power growth requires strict continuity.');
+        let hours=g.effectiveHours;
+        const credits=[];
+        // A bounded confirmed interval is mandatory. No estimated, ongoing,
+        // unproductive or unrecovered session earns automatic power.
+        if(Number.isSafeInteger(events.elapsedMinutes)&&events.elapsedMinutes>0){
+          for(const a of events.activities||[]){
+            if(a.actorId!=='pc'||a.kind!=='training'||a.certainty!=='exact'||a.productive!==true||a.recovered!==true||!['light','moderate','intensive'].includes(a.intensity)||!(a.gravity>g.referenceGravity&&a.gravity<=g.maximumGravity))continue;
+            const intensity={light:.5,moderate:.75,intensive:1}[a.intensity];
+            const effective=a.minutes/60*intensity*Math.max(0,Math.log10(a.gravity/g.referenceGravity)/2);
+            if(effective>0){hours+=effective;credits.push({id:a.id,effectiveHours:effective});}
+          }
+        }
+        if(!credits.length)return;
+        hours=Math.round(hours*1e9)/1e9;
+        if(!Number.isFinite(hours)||hours>1e6)throw Error('Continuity: growth ledger exceeds supported range.');
+        const basePower=growthPower(g.baselinePower,hours);
+        next.powerGrowth={...g,effectiveHours:hours,basePower,greatApePower:basePower*10,lastCreditTurn:turn};
+        events.powerGrowth={before:g.basePower,after:basePower,delta:basePower-g.basePower,credits};
+        if(Array.isArray(events.deltas)&&basePower!==g.basePower)events.deltas.push({label:'Battle power',delta:basePower-g.basePower});
+      }
 
 function continuityPriorNpcs(t,campaignId,snapshot){
   const map=new Map([...t.App_Characters.values()].map(x=>x.value).filter(x=>x.campaign_id===campaignId).map(x=>[x.id,cleanNpc(x)]));
@@ -323,12 +364,15 @@ function continuityPriorNpcs(t,campaignId,snapshot){
 }
 function verifyContinuityCommit(t,old,r,n,u){
   need(stable(r.state.continuity)===stable(old.state.continuity),'Continuity policy cannot change during a turn');
-  const cfg=continuityPolicy(old.state);if(!cfg.enabled)return;
+  const cfg=continuityPolicy(old.state);
+  if(!cfg.enabled){need(!old.state.powerGrowth?.enabled&&stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Growth requires strict continuity; policy is immutable during turns');return;}
   const prior=continuityPriorNpcs(t,r.id,null);
   validateContinuity(old.state,prior,u.statePatch,u.prose);
   const expected=JSON.parse(JSON.stringify(old.state)),p=u.statePatch,events={};
   expected.time={...expected.time,day:p.time.day,timeOfDay:p.time.timeOfDay,location:p.time.location};
   applyContinuityTime(old.state,expected,p,u.turnNumber,events);
+  applyGrowth(old.state,expected,events,u.turnNumber);
+  need(stable(r.state.powerGrowth)===stable(expected.powerGrowth)&&stable(u.events?.powerGrowth)===stable(events.powerGrowth),'Power growth receipt or state mismatch');
   for(const k of ['time','continuityClock','activityLedger'])need(stable(r.state[k])===stable(expected[k]),'Continuity state mismatch: '+k);
   need(stable(u.events?.elapsedMinutes)===stable(events.elapsedMinutes)&&stable(u.events?.activities)===stable(events.activities),'Continuity activity receipt mismatch');
   for(const npc of n){
@@ -418,6 +462,9 @@ function planMutation(t,b,now){
     need(r.world===old.world&&r.state.world===old.state.world&&r.state.turnCount===old.state.turnCount&&r.state.pc?.name===old.state.pc?.name,'Cannot change campaign identity or turn number');
     need(stable(r.state.chronicle)===stable(old.state.chronicle),'Manual edits cannot rewrite chronicle history');
     continuityConfig(r.state.continuity);
+    if(old.state.powerGrowth){need(stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Cannot reset active power growth');}
+    else if(r.state.powerGrowth){need(r.state.preset==='dragonball'||r.state.world==='Dragon Ball','Power growth is only supported for Dragon Ball');need(stable(r.state.powerGrowth)===stable(growthSeed(r.state.powerGrowth,old.state.turnCount)),'Invalid growth activation');}
+    if(r.state.powerGrowth?.enabled)need(r.state.continuity?.enabled===true,'Power growth requires strict continuity');
     for(const k of ['continuityClock','activityLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
     put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
   }else if(b.action==='editNpcs'){
@@ -462,7 +509,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
