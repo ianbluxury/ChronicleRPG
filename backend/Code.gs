@@ -183,6 +183,177 @@ function planRestore(t,body,now){
   return {writes,campaign:pack.campaign,skippedPortraits};
 }
 
+      function continuityConfig(v){
+        if(v==null)return {enabled:false,facts:[]};
+        if(typeof v!=='object'||Array.isArray(v)||typeof v.enabled!=='boolean'||!Array.isArray(v.facts)||v.facts.length>128)throw Error('Invalid continuity configuration');
+        const id=x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
+        const txt=(x,max)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
+        const strings=(a,max)=>Array.isArray(a)&&a.length<=32&&a.every(x=>txt(x,max));
+        const seen=new Set();
+        return {enabled:v.enabled,facts:v.facts.map(f=>{
+          if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240))throw Error('Invalid or duplicate continuity fact');
+          seen.add(f.id);
+          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])]};
+        })};
+      }
+      function continuityPolicy(state){return continuityConfig(state.continuity);}
+      function continuityText(v){return String(v||'').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();}
+      function continuityContains(a,b){return continuityText(a).includes(continuityText(b));}
+      function continuityKnown(f,id,npcs){
+        return f.audience.includes('public')||f.audience.includes(id)||
+          (npcs.find(n=>n.id===id)?.intelligence?.knowledge||[]).some(k=>k.continuityVerified===true&&k.id===f.id&&continuityText(k.text)===continuityText(f.text));
+      }
+      function continuityScene(state,npcs,turns){
+        const present=new Set(state.present||[]),location=String(state.time?.location||'');
+        return (turns||[]).filter((t,i,all)=>{
+          const prior=t.snapshot?.campaignState||{time:all[i-1]?.statePatch?.time,present:all[i-1]?.statePatch?.present};
+          const end=t.statePatch;
+          return prior.time?.location===location&&end?.time?.location===location&&[...present].every(id=>(prior.present||[]).includes(id)&&(end.present||[]).includes(id))&&
+            (!end.continuityEvidence?.scenes||Array.isArray(end.continuityEvidence.scenes)&&!end.continuityEvidence.scenes.some(x=>!x||x.location!==location||!Array.isArray(x.participants)||[...present].some(id=>!x.participants.includes(id))));
+        });
+      }
+      function continuityEvidence(e,prose){return typeof e==='string'&&e.trim().length>=3&&e.length<=1200&&String(prose||'').includes(e);}
+      function continuityQuotes(prose){return [...String(prose||'').matchAll(/“([^”\n]+)”|"([^"\n]+)"/g)].map(m=>({text:m[1]||m[2],index:m.index}));}
+      function validateContinuity(state,npcs,patch,prose){
+        const cfg=continuityPolicy(state);
+        if(!cfg.enabled)return;
+        const fail=msg=>{throw Error('Continuity: '+msg);};
+        if(Object.prototype.hasOwnProperty.call(patch,'continuity'))fail('Narrator cannot modify owner-managed facts.');
+        const audit=patch.continuityEvidence??{};
+        if(typeof audit!=='object'||Array.isArray(audit))fail('Invalid evidence object.');
+        const alive=new Set(npcs.filter(n=>n.status!=='dead').map(n=>n.id));
+        for(const n of patch.npcs||[])if(n.status!=='dead')alive.add(n.id);
+        const actors=new Set(['pc',...[...(state.present||[]),...(patch.present||[])].filter(id=>alive.has(id))]);
+        const list=key=>{const a=audit[key]??[];if(!Array.isArray(a)||a.length>128)fail('Invalid '+key+' evidence.');return a;};
+        const speech=list('speech'),activities=list('activities'),quotes=continuityQuotes(prose),scenes=list('scenes');
+        const start=new Set(['pc',...(state.present||[])]),end=new Set(['pc',...(patch.present||[])]);
+        let lastSceneEnd=-1;
+        for(const scene of scenes){
+          if(!scene||typeof scene.location!=='string'||!scene.location.trim()||scene.location.length>600||!Array.isArray(scene.participants)||!scene.participants.length||scene.participants.length>128||new Set(scene.participants).size!==scene.participants.length||!scene.participants.every(id=>alive.has(id)||id==='pc')||!continuityEvidence(scene.excerpt,prose))fail('Invalid scene evidence.');
+          const i=String(prose).indexOf(scene.excerpt);
+          if(i<lastSceneEnd||String(prose).indexOf(scene.excerpt,i+1)!==-1)fail('Scene excerpts must be unique and ordered.');
+          lastSceneEnd=i+scene.excerpt.length;
+          for(const id of scene.participants)actors.add(id);
+        }
+        const sameScene=(ids,evidence)=>scenes.length?scenes.some(x=>ids.every(id=>x.participants.includes(id))&&x.excerpt.includes(evidence)):
+          state.time?.location===patch.time?.location&&(ids.every(id=>start.has(id))||ids.every(id=>end.has(id)));
+        const shared=(ids,e)=>{if(!sameScene(ids,e))fail('No shared scene evidence for '+ids.join(', ')+'.');};
+        for(const s of speech)if(s&&scenes.length)shared([s.speakerId],s.quote);
+        for(const s of speech)if(!s||!actors.has(s.speakerId)||!continuityEvidence(s.quote,prose)||!quotes.some(q=>q.text===s.quote))fail('Speech evidence must match quoted dialogue and a scene participant.');
+        const old=state.time||{},t=patch.time||{},period={dawn:0,morning:1,noon:2,afternoon:3,evening:4,night:5,midnight:6};
+        const prev=period[String(old.timeOfDay).toLowerCase()],next=period[String(t.timeOfDay).toLowerCase()];
+        if(t.day===old.day&&prev!==undefined&&next!==undefined&&next<prev)fail('Time of day moved backward.');
+        const minute=t.minuteOfDay;
+        if(minute!=null&&(!Number.isSafeInteger(minute)||minute<0||minute>1439))fail('Invalid minute of day.');
+        if(minute!=null&&Number.isSafeInteger(old.minuteOfDay)&&t.day===old.day&&minute<old.minuteOfDay)fail('Exact clock moved backward.');
+        const anchor=state.continuityClock;
+        if(minute!=null&&anchor&&(t.day<anchor.day||(t.day===anchor.day&&minute<anchor.minuteOfDay)))fail('Exact clock predates the last confirmed anchor.');
+        const elapsed=minute!=null&&Number.isSafeInteger(old.minuteOfDay)?(t.day-old.day)*1440+minute-old.minuteOfDay:null;
+        const totals=new Map(),activityKeys=new Set(),usedIds=new Set((state.activityLedger||[]).map(a=>a.id));
+        for(const a of activities){
+          if(!a||!actors.has(a.actorId)||!['training','travel','rest','other'].includes(a.kind)||!continuityEvidence(a.evidence,prose)||!['exact','estimated','unknown'].includes(a.certainty))fail('Activity needs a participant and exact chapter evidence.');
+          if(typeof a.id!=='string'||!/^[-a-z0-9_]{1,80}$/.test(a.id)||usedIds.has(a.id))fail('Activity needs a unique, unused stable ID.');usedIds.add(a.id);
+          const key=a.actorId+'::'+a.evidence;if(activityKeys.has(key))fail('Duplicate activity evidence.');activityKeys.add(key);
+          if(scenes.length)shared([a.actorId],a.evidence);
+          if(a.certainty==='unknown'){if(a.minutes!=null)fail('Unknown duration cannot contain minutes.');}
+          else if(!Number.isSafeInteger(a.minutes)||a.minutes<1||a.minutes>525600)fail('Invalid activity duration.');
+          if(a.gravity!=null&&(!Number.isFinite(a.gravity)||a.gravity<=0||a.gravity>1000000000))fail('Invalid training gravity.');
+          if(a.certainty==='exact')totals.set(a.actorId,(totals.get(a.actorId)||0)+a.minutes);
+        }
+        if(elapsed!=null&&[...totals.values()].some(v=>v>elapsed))fail('Recorded activities exceed elapsed time.');
+        const accepted=new Map();
+        for(const g of patch.knowledge||[]){
+          const f=cfg.facts.find(x=>x.id===g.id);
+          if(!continuityEvidence(g.evidence,prose)||!actors.has(g.npcId)||g.npcId==='pc')fail('Knowledge grant needs a participant and exact chapter evidence.');
+          if(g.source==='communication'){
+            const sourceKnown=f?continuityKnown(f,g.sourceId,npcs):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.id===g.id&&continuityText(k.text)===continuityText(g.text));
+            if(!actors.has(g.sourceId)||g.sourceId===g.npcId||!sourceKnown||!speech.some(s=>s.speakerId===g.sourceId&&s.quote===g.evidence))fail('Unsupported communication for '+g.id+'.');
+            shared([g.sourceId,g.npcId],g.evidence);
+            if(f&&f.mentions.length&&!f.mentions.some(m=>continuityContains(g.evidence,m)))fail('Disclosure lacks a registered fact marker: '+g.id+'.');
+          }
+          if(f){
+            if(continuityText(g.text)!==continuityText(f.text))fail('Registered fact was redefined: '+g.id+'.');
+            if(g.source!=='communication'&&!continuityKnown(f,g.npcId,npcs))fail('Private registered fact requires authorized disclosure: '+g.id+'.');
+          }
+          if(!['witness','communication','self'].includes(g.source))fail('Invalid knowledge source.');
+          if(g.source==='self'&&!(patch.npcs||[]).some(n=>n.id===g.npcId&&n.profile?.activity))fail('Self knowledge needs activity evidence.');
+          if(g.source!=='communication')shared([g.npcId],g.evidence);
+          if(accepted.has(g.npcId+'::'+g.id))fail('Duplicate knowledge grant.');
+          accepted.set(g.npcId+'::'+g.id,g);
+        }
+        const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda]);
+        if(patch.publicEvent){if(!continuityEvidence(audit.publicEvidence,prose))fail('Public event needs exact chapter evidence.');for(const id of patch.witnesses||[])shared([id],audit.publicEvidence);}
+        if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
+        for(const f of cfg.facts){
+          for(const bad of f.forbidden)if([prose,...updates].some(v=>continuityContains(v,bad)))fail('Contradiction of '+f.id+': '+bad);
+          if(!f.mentions.length||f.audience.includes('public'))continue;
+          if([patch.publicEvent,patch.rumor].some(v=>f.mentions.some(m=>continuityContains(v,m))))fail('Private registered fact cannot enter public event or rumor: '+f.id+'.');
+          for(const q of quotes){
+            if(!f.mentions.some(m=>continuityContains(q.text,m)))continue;
+            const matches=speech.filter(s=>s.quote===q.text);
+            if(matches.length!==1)fail('Attribute dialogue mentioning '+f.id+' to one speaker.');
+            const id=matches[0].speakerId,disclosure=accepted.get(id+'::'+f.id);
+            if(!continuityKnown(f,id,npcs)&&!(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail(id+' has no authorized knowledge of '+f.id+'.');
+          }
+          for(const n of patch.npcs||[]){
+            if(![n.memory,n.agenda].some(v=>f.mentions.some(m=>continuityContains(v,m))))continue;
+            if(!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private fact in '+n.id+' memory or agenda: '+f.id+'.');
+          }
+        }
+        for(const n of patch.npcs||[])if(n.memory){
+          if(!actors.has(n.id)||!continuityEvidence(n.memoryEvidence,prose))fail('NPC memory requires scene participation and exact chapter evidence: '+n.id+'.');
+          if(scenes.length||state.time?.location!==patch.time?.location)shared([n.id],n.memoryEvidence);
+          if(/^Permanent continuity correction:/i.test(n.memory))fail('Only the owner may register permanent corrections.');
+        }
+      }
+      function applyContinuityTime(prior,next,patch,turn,events){
+        const oldMinute=prior.time?.minuteOfDay,minute=patch.time?.minuteOfDay;
+        if(Number.isSafeInteger(minute)){next.time.minuteOfDay=minute;next.continuityClock={day:next.time.day,minuteOfDay:minute,turn};}
+        else {delete next.time.minuteOfDay;if(!next.continuityClock&&Number.isSafeInteger(oldMinute))next.continuityClock={day:prior.time.day,minuteOfDay:oldMinute,turn:turn-1};}
+        events.elapsedMinutes=Number.isSafeInteger(oldMinute)&&Number.isSafeInteger(minute)?(next.time.day-prior.time.day)*1440+minute-oldMinute:null;
+        events.activities=(patch.continuityEvidence?.activities||[]).map(a=>({...a,turn}));
+        if(events.activities.length)next.activityLedger=[...(prior.activityLedger||[]),...events.activities.map(({evidence,...a})=>a)];
+      }
+
+
+function continuityPriorNpcs(t,campaignId,snapshot){
+  const map=new Map([...t.App_Characters.values()].map(x=>x.value).filter(x=>x.campaign_id===campaignId).map(x=>[x.id,cleanNpc(x)]));
+  for(const [id,n] of Object.entries(snapshot?.touchedNpcs||{})){if(n)map.set(id,cleanNpc(n));else map.delete(id);}
+  return [...map.values()];
+}
+function verifyContinuityCommit(t,old,r,n,u){
+  need(stable(r.state.continuity)===stable(old.state.continuity),'Continuity policy cannot change during a turn');
+  const cfg=continuityPolicy(old.state);if(!cfg.enabled)return;
+  const prior=continuityPriorNpcs(t,r.id,null);
+  validateContinuity(old.state,prior,u.statePatch,u.prose);
+  const expected=JSON.parse(JSON.stringify(old.state)),p=u.statePatch,events={};
+  expected.time={...expected.time,day:p.time.day,timeOfDay:p.time.timeOfDay,location:p.time.location};
+  applyContinuityTime(old.state,expected,p,u.turnNumber,events);
+  for(const k of ['time','continuityClock','activityLedger'])need(stable(r.state[k])===stable(expected[k]),'Continuity state mismatch: '+k);
+  need(stable(u.events?.elapsedMinutes)===stable(events.elapsedMinutes)&&stable(u.events?.activities)===stable(events.activities),'Continuity activity receipt mismatch');
+  for(const npc of n){
+    const previous=prior.find(x=>x.id===npc.id),before=previous?.intelligence?.knowledge||[],after=npc.intelligence?.knowledge||[];
+    const ids=new Set();
+    for(const k of after){
+      need(!ids.has(k.id),'Duplicate committed knowledge');ids.add(k.id);
+      const existing=before.find(x=>x.id===k.id);
+      if(existing&&stable(existing)===stable(k))continue;
+      const grant=(p.knowledge||[]).find(g=>g.npcId===npc.id&&g.id===k.id);
+      need(grant&&k.continuityVerified===true&&k.turn===u.turnNumber&&k.text===String(grant.text).trim()&&k.source===grant.source&&k.evidence===grant.evidence&&k.sourceId===(grant.source==='communication'?grant.sourceId:null),'Unverified committed knowledge: '+npc.id);
+      need(!existing||existing.continuityVerified!==true,'Cannot replace verified knowledge');
+    }
+    for(const k of before)need(after.some(x=>x.id===k.id),'Cannot remove historical knowledge');
+    const oldMem=previous?.memories||[],newMem=npc.memories||[];
+    need(newMem.length>=oldMem.length&&stable(newMem.slice(0,oldMem.length))===stable(oldMem),'Cannot rewrite historical NPC memories');
+    const update=(p.npcs||[]).find(x=>x.id===npc.id);
+    for(const m of newMem.slice(oldMem.length)){
+      const direct=update?.memory&&m.text===String(update.memory).trim()&&m.evidence===update.memoryEvidence&&m.pinned===Boolean(update.pinMemory);
+      const publicWitness=p.publicEvent&&(p.witnesses||[]).includes(npc.id)&&m.text==='[Witnessed] '+String(p.publicEvent).trim()&&m.evidence===p.continuityEvidence?.publicEvidence&&m.witnessed===true;
+      need(m.turn===u.turnNumber&&m.subjective===true&&(direct||publicWitness),'Unverified committed memory: '+npc.id);
+    }
+  }
+}
+
 function planCommit(t,b,now,fp){
   const r=b.row,n=b.npcs,u=b.turn;
   need(obj(r)&&key(r.id)&&obj(r.state)&&obj(r.state.pc)&&obj(r.state.time),'Invalid campaign');
@@ -204,6 +375,7 @@ function planCommit(t,b,now,fp){
     const touched=u.snapshot.touchedNpcs;need(obj(touched),'Missing NPC snapshot');
     need(Object.keys(touched).length===ids.size&&Object.keys(touched).every(id=>ids.has(id)),'NPC snapshot mismatch');
     for(const id of ids)need(stable(cleanNpc(value(t.App_Characters,r.id+'::'+id)))===stable(cleanNpc(touched[id])),'NPC snapshot changed; reload');
+    verifyContinuityCommit(t,old,r,n,u);
   }
   for(const {value:x} of t.App_Turns.values())need(x.campaign_id!==r.id||x.turnNumber!==u.turnNumber,'Turn number already exists');
   const writes=[];const put=(table,k,v)=>writes.push({table,index:t[table].get(k)?.index??null,data:cells(k,v,now)});
@@ -245,6 +417,8 @@ function planMutation(t,b,now){
     const old=value(t.App_Campaigns,r.id);need(old&&stable(old.state)===stable(b.expectedState),'Campaign changed; reload');
     need(r.world===old.world&&r.state.world===old.state.world&&r.state.turnCount===old.state.turnCount&&r.state.pc?.name===old.state.pc?.name,'Cannot change campaign identity or turn number');
     need(stable(r.state.chronicle)===stable(old.state.chronicle),'Manual edits cannot rewrite chronicle history');
+    continuityConfig(r.state.continuity);
+    for(const k of ['continuityClock','activityLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
     put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
   }else if(b.action==='editNpcs'){
     need(key(b.campaignId)&&value(t.App_Campaigns,b.campaignId)&&Array.isArray(b.npcs)&&b.npcs.length<=256&&obj(b.expectedNpcs),'Invalid NPC edit');
@@ -263,6 +437,7 @@ function planMutation(t,b,now){
     const old=value(t.App_Turns,b.turnId);
     const camp=value(t.App_Campaigns,b.campaignId);
     need(camp&&old&&old.campaign_id===b.campaignId&&old.turnNumber===camp.state.turnCount&&old.prose===b.expectedProse,'Latest chapter changed; reload');
+    if(old.snapshot){const prior=restoreCampaignSnapshot(old.snapshot,camp.state);if(continuityPolicy(prior).enabled){need(t.App_Characters,'Continuity review requires character records');validateContinuity(prior,continuityPriorNpcs(t,camp.id,old.snapshot),old.statePatch,b.prose);}}
     put('App_Turns',b.turnId,{...old,prose:b.prose});
   }else if(b.action==='setPortrait'){
     const r=b.row;need(obj(r)&&typeof r.portrait_key==='string'&&r.portrait_key.length<=300&&typeof r.world==='string'&&typeof r.character_name==='string','Invalid portrait identity');
@@ -287,7 +462,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
@@ -304,7 +479,7 @@ function doPost(e){let lock=null,locked=false;try{
   if(b.action==='commitTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planCommit(t,b,new Date().toISOString(),digest(b));if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber});}
   if(b.action==='undoTurn'){const {t,ids}=readTables(ss,TABLES.slice(0,3));const p=planUndo(t,b,new Date().toISOString());if(!p.duplicate)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true,duplicate:p.duplicate,campaign:p.row});}
   if(['editCampaign','editNpcs','editChapter','setPortrait','deleteCampaign'].includes(b.action)){
-    const names=b.action==='setPortrait'?['App_Portraits']:b.action==='editCampaign'?['App_Campaigns']:b.action==='editNpcs'?['App_Campaigns','App_Characters']:b.action==='editChapter'?['App_Campaigns','App_Turns']:TABLES.slice(0,3);
+    const names=b.action==='setPortrait'?['App_Portraits']:b.action==='editCampaign'?['App_Campaigns']:b.action==='editNpcs'?['App_Campaigns','App_Characters']:b.action==='editChapter'?['App_Campaigns','App_Characters','App_Turns']:TABLES.slice(0,3);
     const {t,ids}=readTables(ss,names),p=planMutation(t,b,new Date().toISOString());
     if(p.writes.length)Sheets.Spreadsheets.batchUpdate({requests:batchRequests(p,ids)},id);return out({ok:true});
   }
