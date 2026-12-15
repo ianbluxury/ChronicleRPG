@@ -518,7 +518,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
