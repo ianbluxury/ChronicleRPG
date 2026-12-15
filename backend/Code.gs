@@ -197,8 +197,9 @@ function planRestore(t,body,now){
         if(v.beliefEvolution!==undefined&&typeof v.beliefEvolution!=='boolean')throw Error('Invalid belief evolution setting');
         if(v.beliefEvolution===true&&v.independentVerification!==true)throw Error('Belief evolution requires independent verification');
         if(v.verificationModel!==undefined&&(typeof v.verificationModel!=='string'||v.verificationModel.length>200||!v.verificationModel.trim()||v.independentVerification!==true))throw Error('Invalid verification model');
+        const information=informationConfig(v,id,txt);
         const seen=new Set();
-        return {enabled:v.enabled,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),...(v.independentVerification===true?{independentVerification:true,...(v.verificationModel?{verificationModel:v.verificationModel.trim()}:{} )}:{}),...(v.beliefEvolution===true?{beliefEvolution:true}:{}),facts:v.facts.map(f=>{
+        return {enabled:v.enabled,...information,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),...(v.independentVerification===true?{independentVerification:true,...(v.verificationModel?{verificationModel:v.verificationModel.trim()}:{} )}:{}),...(v.beliefEvolution===true?{beliefEvolution:true}:{}),facts:v.facts.map(f=>{
           if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240)||!strings(f.knownDenials||[],240))throw Error('Invalid or duplicate continuity fact');
           if((f.denialPatterns!==undefined||f.affirmationPatterns!==undefined)&&(!v.epistemicAudit||!patterns(f.denialPatterns||[])||!patterns(f.affirmationPatterns||[])))throw Error('Invalid epistemic patterns');
           seen.add(f.id);
@@ -208,8 +209,8 @@ function planRestore(t,body,now){
       function continuityPolicy(state){return continuityConfig(state.continuity);}
       function continuityText(v){return String(v||'').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();}
       function continuityContains(a,b){return continuityText(a).includes(continuityText(b));}
-      function continuityKnown(f,id,npcs){
-        return f.audience.includes('public')||f.audience.includes(id)||
+      function continuityKnown(f,id,npcs,state){
+        return f.audience.includes('public')||f.audience.includes(id)||informationKnown(state,f,id)||
           (npcs.find(n=>n.id===id)?.intelligence?.knowledge||[]).some(k=>k.continuityVerified===true&&k.id===f.id&&continuityText(k.text)===continuityText(f.text));
       }
       function continuityScene(state,npcs,turns){
@@ -256,14 +257,14 @@ function planRestore(t,body,now){
           if(!byId.has(g.id)){
             if(!direct()||g.source==='communication')fail('New proposition requires exact direct non-dialogue observation: '+g.id+'. Record unverified reports as subjective memories.');
             newFacts.set(g.id,{id:g.id,text:g.text,audience:[],mentions:[g.text],forbidden:[]});
-          }else if(!continuityKnown(f,g.npcId,npcs)){
+          }else if(!continuityKnown(f,g.npcId,npcs,state)){
             if(g.source==='communication'){
-              if(!continuityKnown(f,g.sourceId,npcs)||(!f.mentions.some(m=>continuityContains(g.evidence,m))&&!continuityContains(g.evidence,f.text)&&!epistemicMatches(g.evidence,f.affirmationPatterns)))fail('Epistemic disclosure requires authorized source and proposition evidence: '+g.id+'.');
+              if(!continuityKnown(f,g.sourceId,npcs,state)||(!f.mentions.some(m=>continuityContains(g.evidence,m))&&!continuityContains(g.evidence,f.text)&&!epistemicMatches(g.evidence,f.affirmationPatterns)))fail('Epistemic disclosure requires authorized source and proposition evidence: '+g.id+'.');
             }else if(!direct())fail('Acquisition of existing proposition requires exact direct non-dialogue observation: '+g.id+'.');
           }
         }
         const all=[...facts,...newFacts.values()];
-        const knownAt=(f,id,index)=>continuityKnown(f,id,npcs)||(()=>{const g=accepted.get(id+'::'+f.id);return !!g&&String(prose).indexOf(g.evidence)<index;})();
+        const knownAt=(f,id,index)=>continuityKnown(f,id,npcs,state)||(()=>{const g=accepted.get(id+'::'+f.id);return !!g&&String(prose).indexOf(g.evidence)<index;})();
         const check=(id,excerpt,index,claims)=>{
           if(!actors.has(id)||!Array.isArray(claims)||claims.length>128)fail('Epistemic audit requires actor and claims array.');
           const seen=new Set();
@@ -310,7 +311,7 @@ function planRestore(t,body,now){
           if([patch.rumor,patch.publicEvent].some(x=>(f.mentions||[]).some(m=>continuityContains(x,m))||epistemicMatches(x,f.affirmationPatterns)))fail('Private epistemic proposition cannot enter public event or rumor: '+f.id+'.');
           for(const n of patch.npcs||[]){
             const fields=[n.memory,n.agenda,n.look,...Object.values(n.profile||{})];
-            if(fields.some(x=>(f.mentions||[]).some(m=>continuityContains(x,m))||epistemicMatches(x,f.affirmationPatterns))&&!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private epistemic proposition in '+n.id+': '+f.id+'.');
+            if(fields.some(x=>(f.mentions||[]).some(m=>continuityContains(x,m))||epistemicMatches(x,f.affirmationPatterns))&&!continuityKnown(f,n.id,npcs,state)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private epistemic proposition in '+n.id+': '+f.id+'.');
             if(knownAt(f,n.id,Infinity)&&fields.some(x=>epistemicMatches(x,f.denialPatterns)))fail('Knowledge regression in '+n.id+' state: '+f.id+'.');
           }
         }
@@ -380,7 +381,7 @@ function planRestore(t,body,now){
         const validId=x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
         let last=-1;
         for(const e of entries){
-          if(!e||!validId(e.id)||used.has(e.id)||!validId(e.topicId)||!actors.has(e.actorId)||e.actorId==='pc'||npcs.find(n=>n.id===e.actorId)?.status==='dead'||typeof e.proposition!=='string'||!e.proposition.trim()||e.proposition.length>600||!continuityEvidence(e.evidence,prose)||String(prose).indexOf(e.evidence)!==String(prose).lastIndexOf(e.evidence)||!['report','attitude','resolve'].includes(e.kind))fail('Invalid or duplicate belief event.');
+          if(!e||!validId(e.id)||e.id.startsWith('auto-info-')||used.has(e.id)||!validId(e.topicId)||!actors.has(e.actorId)||e.actorId==='pc'||npcs.find(n=>n.id===e.actorId)?.status==='dead'||typeof e.proposition!=='string'||!e.proposition.trim()||e.proposition.length>600||!continuityEvidence(e.evidence,prose)||String(prose).indexOf(e.evidence)!==String(prose).lastIndexOf(e.evidence)||!['report','attitude','resolve'].includes(e.kind))fail('Invalid or duplicate belief event.');
           const position=String(prose).indexOf(e.evidence);
           if(position<last)fail('Belief evidence must follow narrative order.');last=position;used.add(e.id);
           const prior=beliefViews({beliefLedger:history},e.actorId).find(v=>v.topicId===e.topicId);
@@ -398,14 +399,14 @@ function planRestore(t,body,now){
               if(prior?.status===e.stance)fail('Unchanged attitude does not require a new event.');
             }else{
               const f=facts.find(x=>x.id===e.factId),grant=accepted.get(e.actorId+'::'+e.factId);
-              const known=f&&continuityKnown(f,e.actorId,npcs),fresh=grant&&String(prose).indexOf(grant.evidence)+grant.evidence.length<=position;
+              const known=f&&continuityKnown(f,e.actorId,npcs,state),fresh=grant&&String(prose).indexOf(grant.evidence)+grant.evidence.length<=position;
               const factText=f?.text||grant?.text;
               if(!prior||prior.status==='resolved'||e.stance!==undefined||(!known&&!fresh)||!factText||!continuityContains(e.evidence,factText)||!continuityContains(e.evidence,e.proposition))fail('Resolution requires a prior belief and established or newly acquired knowledge with explicit comparison evidence.');
             }
           }
           // Do not let a subjective ledger become a route for sealed truth.
           for(const f of facts){
-            if(continuityKnown(f,e.actorId,npcs))continue;
+            if(continuityKnown(f,e.actorId,npcs,state))continue;
             const grant=accepted.get(e.actorId+'::'+f.id);
             if(grant&&String(prose).indexOf(grant.evidence)+grant.evidence.length<=position)continue;
             if((f.mentions||[]).some(m=>continuityContains(e.proposition,m))||epistemicMatches(e.proposition,f.affirmationPatterns))fail('Unproven private fact in subjective information: '+f.id+'.');
@@ -419,10 +420,98 @@ function planRestore(t,body,now){
         events.beliefChanges=entries;
         if(entries.length)next.beliefLedger=[...(prior.beliefLedger||[]),...entries];
       }
+      // Owner-authorized channels represent an established contact or dispatch
+      // service, not an inferred travel route. Only prior committed knowledge
+      // can be relayed; receiving during this advance cannot initiate a new hop.
+      function informationConfig(v,id,txt){
+        if(v.informationPropagation!==undefined&&typeof v.informationPropagation!=='boolean')throw Error('Invalid information propagation setting');
+        if(v.informationPropagation===true&&v.beliefEvolution!==true)throw Error('Information propagation requires belief evolution');
+        if(v.informationChannels!==undefined&&v.informationPropagation!==true)throw Error('Information channels require propagation');
+        if(!v.informationPropagation)return {};
+        const channels=v.informationChannels??[],seen=new Set(),factIds=new Set(v.facts.map(f=>f?.id));
+        if(!Array.isArray(channels)||channels.length>64)throw Error('Invalid information channels');
+        const ids=a=>Array.isArray(a)&&a.length<=32&&a.every(id)&&new Set(a).size===a.length;
+        return {informationPropagation:true,informationChannels:channels.map(c=>{
+          if(!c||!id(c.id)||seen.has(c.id)||!id(c.fromId)||!id(c.toId)||c.fromId===c.toId||[c.fromId,c.toId].includes('pc')||!['local','dispatch'].includes(c.kind)||!txt(c.fromLocation,600)||!txt(c.toLocation,600)||!Number.isSafeInteger(c.delayMinutes)||c.delayMinutes<1||c.delayMinutes>525600||!ids(c.factIds||[])||!ids(c.reportTopics||[])||!(c.factIds||[]).every(x=>factIds.has(x))||!(c.factIds||[]).length&&!(c.reportTopics||[]).length||c.kind==='local'&&continuityText(c.fromLocation)!==continuityText(c.toLocation))throw Error('Invalid information channel');
+          seen.add(c.id);
+          return {id:c.id,fromId:c.fromId,toId:c.toId,kind:c.kind,fromLocation:c.fromLocation.trim(),toLocation:c.toLocation.trim(),delayMinutes:c.delayMinutes,factIds:[...(c.factIds||[])],reportTopics:[...(c.reportTopics||[])]};
+        })};
+      }
+      function informationKnown(state,f,id){
+        return (state?.informationLedger||[]).some(e=>e.kind==='delivered'&&e.payloadKind==='fact'&&e.toId===id&&e.factId===f.id&&continuityText(e.proposition)===continuityText(f.text));
+      }
+      function informationMinute(t){
+        return Number.isSafeInteger(t?.day)&&t.day>=1&&Number.isSafeInteger(t.minuteOfDay)&&t.minuteOfDay>=0&&t.minuteOfDay<1440&&Number.isSafeInteger((t.day-1)*1440+t.minuteOfDay)?(t.day-1)*1440+t.minuteOfDay:null;
+      }
+      function applyInformationPropagation(prior,next,npcs,patch,turn,events){
+        const cfg=continuityPolicy(prior);
+        if(!cfg.informationPropagation)return;
+        events.informationChanges=[];
+        const start=informationMinute(prior.time),end=informationMinute(next.time);
+        if(start===null||end===null||end<=start)return;
+        const old=prior.informationLedger||[],ledger=old.slice(),channels=cfg.informationChannels;
+        const scene=new Set([...(prior.present||[]),...(patch.present||[]),...(patch.continuityEvidence?.scenes||[]).flatMap(x=>x.participants||[]),...(patch.npcs||[]).map(n=>n.id)]);
+        const npc=id=>npcs.find(n=>n.id===id);
+        const available=(id,location)=>{
+          const n=npc(id);
+          return !!n&&n.status==='alive'&&!n.inParty&&!scene.has(id)&&(n.health??100)>0&&typeof n.intelligence?.location==='string'&&continuityText(n.intelligence.location)===continuityText(location);
+        };
+        const channelKey=c=>verificationDigest(c);
+        const put=e=>{ledger.push(e);events.informationChanges.push(e);};
+        const terminal=id=>ledger.some(e=>e.messageId===id&&['delivered','cancelled'].includes(e.kind));
+        const seenRecipient=(toId,payloadKind,key,proposition)=>ledger.some(e=>e.kind==='delivered'&&e.toId===toId&&e.payloadKind===payloadKind&&(payloadKind==='fact'?e.factId===key&&continuityText(e.proposition)===continuityText(proposition):continuityText(e.proposition)===continuityText(proposition)));
+        const privateReport=(p,id)=>epistemicFacts(cfg,npcs).some(f=>!continuityKnown(f,id,npcs,prior)&&((f.mentions||[]).some(m=>continuityContains(p,m))||continuityContains(p,f.text)||epistemicMatches(p,f.affirmationPatterns)));
+        let budget=64;
+        const deliver=q=>{
+          if(budget<=0||terminal(q.messageId))return;
+          const c=channels.find(x=>x.id===q.channelId);
+          if(!c||channelKey(c)!==q.channelKey){put({...q,kind:'cancelled',turn,atMinute:end,reason:'channel-revoked'});budget--;return;}
+          if(q.dueMinute>end||!available(q.toId,c.toLocation)||c.kind==='local'&&!available(q.fromId,c.fromLocation))return;
+          const f=cfg.facts.find(x=>x.id===q.factId);
+          if(q.payloadKind==='fact'&&(!f||continuityText(f.text)!==continuityText(q.proposition))||q.payloadKind==='report'&&privateReport(q.proposition,q.toId)){
+            put({...q,kind:'cancelled',turn,atMinute:end,reason:'authorization-changed'});budget--;return;
+          }
+          if(q.payloadKind==='fact'&&continuityKnown(f,q.toId,npcs,prior)||seenRecipient(q.toId,q.payloadKind,q.factId,q.proposition)){
+            put({...q,kind:'cancelled',turn,atMinute:end,reason:'already-received'});budget--;return;
+          }
+          put({...q,kind:'delivered',turn,atMinute:end});budget--;
+          if(q.payloadKind==='report'){
+            const existing=beliefViews(next,q.toId).find(v=>continuityText(v.proposition)===continuityText(q.proposition));
+            if(!existing){
+              const event={id:'auto-info-'+q.messageId,actorId:q.toId,topicId:'auto-topic-'+verificationDigest(continuityText(q.proposition)),proposition:q.proposition,kind:'report',sourceId:q.fromId,evidence:'Engine-authorized information delivery '+q.messageId,turn};
+              next.beliefLedger=[...(next.beliefLedger||[]),event];
+            }
+          }
+        };
+        // Mature previously dispatched messages first. A local contact requires
+        // both grounded endpoints at the delivery checkpoint.
+        for(const q of old)if(q.kind==='queued')deliver(q);
+        const enqueue=(c,payloadKind,key,proposition)=>{
+          if(budget<=0)return;
+          const messageId=verificationDigest([channelKey(c),payloadKind,key,continuityText(proposition)]);
+          if(ledger.some(e=>e.messageId===messageId))return;
+          if(seenRecipient(c.toId,payloadKind,key,proposition))return;
+          const q={messageId,channelId:c.id,channelKey:channelKey(c),fromId:c.fromId,toId:c.toId,medium:c.kind,payloadKind,proposition,...(payloadKind==='fact'?{factId:key}:{sourceTopicId:key}),kind:'queued',sentMinute:start,dueMinute:start+c.delayMinutes,atMinute:start,turn};
+          if(!Number.isSafeInteger(q.dueMinute))return;
+          put(q);budget--;deliver(q);
+        };
+        for(const c of channels){
+          if(!available(c.fromId,c.fromLocation)||!available(c.toId,c.toLocation))continue;
+          for(const factId of c.factIds){
+            const f=cfg.facts.find(x=>x.id===factId);
+            if(f&&continuityKnown(f,c.fromId,npcs,prior)&&!continuityKnown(f,c.toId,npcs,prior))enqueue(c,'fact',f.id,f.text);
+          }
+          for(const topicId of c.reportTopics){
+            const v=beliefViews(prior,c.fromId).find(x=>x.topicId===topicId);
+            if(v&&['reported','believes','suspects','uncertain'].includes(v.status)&&!privateReport(v.proposition,c.toId)&&!beliefViews(prior,c.toId).some(x=>continuityText(x.proposition)===continuityText(v.proposition)))enqueue(c,'report',topicId,v.proposition);
+          }
+        }
+        if(events.informationChanges.length)next.informationLedger=ledger;
+      }
       function beliefReviewKey(e){return verificationCanonical([e.actorId,continuityText(e.proposition),e.kind,e.sourceId||null,e.stance||null,e.factId||null,e.evidence]);}
       function validateContinuity(state,npcs,patch,prose){
         const cfg=continuityPolicy(state);
-        if(Object.prototype.hasOwnProperty.call(patch,'beliefLedger')||Object.prototype.hasOwnProperty.call(patch,'beliefEvolution'))throw Error('Continuity: Narrator cannot modify the belief ledger directly.');
+        if(Object.prototype.hasOwnProperty.call(patch,'beliefLedger')||Object.prototype.hasOwnProperty.call(patch,'beliefEvolution')||Object.prototype.hasOwnProperty.call(patch,'informationLedger')||Object.prototype.hasOwnProperty.call(patch,'informationPropagation')||Object.prototype.hasOwnProperty.call(patch,'informationChannels'))throw Error('Continuity: Narrator cannot modify the belief ledger or information ledger directly.');
         if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');return;}
         const fail=msg=>{throw Error('Continuity: '+msg);};
         if(Object.prototype.hasOwnProperty.call(patch,'continuity')||Object.prototype.hasOwnProperty.call(patch,'powerGrowth')||Object.prototype.hasOwnProperty.call(patch.pc||{},'powerGrowth'))fail('Narrator cannot modify owner-managed facts or power ledger.');
@@ -473,14 +562,14 @@ function planRestore(t,body,now){
           const f=cfg.facts.find(x=>x.id===g.id);
           if(!continuityEvidence(g.evidence,prose)||!actors.has(g.npcId)||g.npcId==='pc')fail('Knowledge grant needs a participant and exact chapter evidence.');
           if(g.source==='communication'){
-            const sourceKnown=f?continuityKnown(f,g.sourceId,npcs):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.continuityVerified===true&&k.id===g.id&&continuityText(k.text)===continuityText(g.text));
+            const sourceKnown=f?continuityKnown(f,g.sourceId,npcs,state):(npcs.find(n=>n.id===g.sourceId)?.intelligence?.knowledge||[]).some(k=>k.continuityVerified===true&&k.id===g.id&&continuityText(k.text)===continuityText(g.text));
             if(!actors.has(g.sourceId)||g.sourceId===g.npcId||!sourceKnown||!speech.some(s=>s.speakerId===g.sourceId&&s.quote===g.evidence))fail('Unsupported communication for '+g.id+'.');
             shared([g.sourceId,g.npcId],g.evidence);
             if(f&&f.mentions.length&&!f.mentions.some(m=>continuityContains(g.evidence,m)))fail('Disclosure lacks a registered fact marker: '+g.id+'.');
           }
           if(f){
             if(continuityText(g.text)!==continuityText(f.text))fail('Registered fact was redefined: '+g.id+'.');
-            if(g.source!=='communication'&&!continuityKnown(f,g.npcId,npcs))fail('Private registered fact requires authorized disclosure: '+g.id+'.');
+            if(g.source!=='communication'&&!continuityKnown(f,g.npcId,npcs,state))fail('Private registered fact requires authorized disclosure: '+g.id+'.');
           }
           if(!['witness','communication','self'].includes(g.source))fail('Invalid knowledge source.');
           if(g.source==='self'&&!(patch.npcs||[]).some(n=>n.id===g.npcId&&n.profile?.activity))fail('Self knowledge needs activity evidence.');
@@ -501,7 +590,7 @@ function planRestore(t,body,now){
             const matches=speech.filter(s=>s.quote===q.text);
             if(matches.length!==1)fail('Attribute denial mentioning '+f.id+' to one speaker.');
             const id=matches[0].speakerId,disclosure=accepted.get(id+'::'+f.id);
-            if(continuityKnown(f,id,npcs)||(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail('Knowledge regression for '+id+': '+f.id+'. Repair the dialogue rather than replaying the revelation.');
+            if(continuityKnown(f,id,npcs,state)||(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail('Knowledge regression for '+id+': '+f.id+'. Repair the dialogue rather than replaying the revelation.');
           }
           if(!f.mentions.length||f.audience.includes('public'))continue;
           for(const g of patch.knowledge||[])if(g.id!==f.id&&f.mentions.some(m=>continuityContains(g.text,m)))fail('Registered private fact cannot be introduced under another ID: '+f.id+'.');
@@ -511,11 +600,11 @@ function planRestore(t,body,now){
             const matches=speech.filter(s=>s.quote===q.text);
             if(matches.length!==1)fail('Attribute dialogue mentioning '+f.id+' to one speaker.');
             const id=matches[0].speakerId,disclosure=accepted.get(id+'::'+f.id);
-            if(!continuityKnown(f,id,npcs)&&!(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail(id+' has no authorized knowledge of '+f.id+'.');
+            if(!continuityKnown(f,id,npcs,state)&&!(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail(id+' has no authorized knowledge of '+f.id+'.');
           }
           for(const n of patch.npcs||[]){
             if(![n.memory,n.agenda,n.look,...Object.values(n.profile||{})].some(v=>f.mentions.some(m=>continuityContains(v,m))))continue;
-            if(!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private fact in '+n.id+' memory or agenda: '+f.id+'.');
+            if(!continuityKnown(f,n.id,npcs,state)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private fact in '+n.id+' memory or agenda: '+f.id+'.');
           }
         }
         for(const n of patch.npcs||[])if(n.memory){
@@ -584,6 +673,7 @@ function verifyContinuityCommit(t,old,r,n,u){
   need(stable(r.state.continuity)===stable(old.state.continuity),'Continuity policy cannot change during a turn');
   const cfg=continuityPolicy(old.state);
   if(!cfg.beliefEvolution)need(stable(r.state.beliefLedger)===stable(old.state.beliefLedger),'Belief ledger cannot change outside enabled mode');
+  if(!cfg.informationPropagation)need(stable(r.state.informationLedger)===stable(old.state.informationLedger)&&u.events?.informationChanges===undefined,'Information ledger cannot change outside enabled mode');
   if(!cfg.enabled){need(!old.state.powerGrowth?.enabled&&stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Growth requires strict continuity; policy is immutable during turns');return;}
   const prior=continuityPriorNpcs(t,r.id,null);
   validateContinuity(old.state,prior,u.statePatch,u.prose);
@@ -592,6 +682,8 @@ function verifyContinuityCommit(t,old,r,n,u){
   expected.time={...expected.time,day:p.time.day,timeOfDay:p.time.timeOfDay,location:p.time.location};
   applyContinuityTime(old.state,expected,p,u.turnNumber,events);
   applyBeliefEvents(old.state,expected,p,u.turnNumber,events);
+  applyInformationPropagation(old.state,expected,prior,p,u.turnNumber,events);
+  need(stable(r.state.informationLedger)===stable(expected.informationLedger)&&stable(u.events?.informationChanges)===stable(events.informationChanges),'Information ledger or receipt mismatch');
   need(stable(r.state.beliefLedger)===stable(expected.beliefLedger)&&stable(u.events?.beliefChanges)===stable(events.beliefChanges),'Belief ledger or receipt mismatch');
   applyGrowth(old.state,expected,events,u.turnNumber);
   need(stable(r.state.powerGrowth)===stable(expected.powerGrowth)&&stable(u.events?.powerGrowth)===stable(events.powerGrowth),'Power growth receipt or state mismatch');
@@ -635,7 +727,7 @@ function planCommit(t,b,now,fp){
   const ids=new Set();for(const x of n){need(obj(x)&&key(x.id)&&typeof x.name==='string'&&x.name.trim()&&!ids.has(x.id),'Invalid/duplicate NPC');ids.add(x.id);}
   const old=value(t.App_Campaigns,r.id),prior=value(t.App_Turns,u.id);
   if(prior){need(prior.campaign_id===r.id&&prior.protocolFingerprint===fp,'Turn ID conflict');need(old?.state?.turnCount===u.turnNumber,'Campaign advanced; reload');return {duplicate:true,writes:[]};}
-  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');need(r.state.beliefLedger===undefined&&u.events?.beliefChanges===undefined,'Opening cannot seed a belief ledger');if(u.statePatch!==null)validatePatch(u.statePatch,1,true);}
+  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');need(r.state.beliefLedger===undefined&&u.events?.beliefChanges===undefined&&r.state.informationLedger===undefined&&u.events?.informationChanges===undefined,'Opening cannot seed a belief or information ledger');if(u.statePatch!==null)validatePatch(u.statePatch,1,true);}
   else{
     need(old&&old.state.turnCount+1===u.turnNumber,'Stale campaign; reload');
     need(old.world===r.world,'World cannot change');
@@ -691,7 +783,7 @@ function planMutation(t,b,now){
     if(old.state.powerGrowth){need(stable(r.state.powerGrowth)===stable(old.state.powerGrowth),'Cannot reset active power growth');}
     else if(r.state.powerGrowth){need(r.state.preset==='dragon-ball'||r.state.world==='Dragon Ball','Power growth is only supported for Dragon Ball');need(stable(r.state.powerGrowth)===stable(growthSeed(r.state.powerGrowth,old.state.turnCount)),'Invalid growth activation');}
     if(r.state.powerGrowth?.enabled)need(r.state.continuity?.enabled===true,'Power growth requires strict continuity');
-    for(const k of ['continuityClock','activityLedger','beliefLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
+    for(const k of ['continuityClock','activityLedger','beliefLedger','informationLedger'])need(stable(r.state[k])===stable(old.state[k]),'Manual settings cannot rewrite '+k);
     put('App_Campaigns',r.id,{...old,title:r.title,state:r.state});
   }else if(b.action==='editNpcs'){
     need(key(b.campaignId)&&value(t.App_Campaigns,b.campaignId)&&Array.isArray(b.npcs)&&b.npcs.length<=256&&obj(b.expectedNpcs),'Invalid NPC edit');
@@ -736,7 +828,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,beliefEvolution:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,beliefEvolution:true,informationPropagation:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');
