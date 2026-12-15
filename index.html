@@ -3581,6 +3581,7 @@
           return prior.powerGrowth;
         }
         if(v==null)return null;
+        if(prior.preset!=='dragon-ball'&&prior.world!=='Dragon Ball')throw Error('Saiyan growth is only supported for Dragon Ball.');
         return growthSeed(v,prior.turnCount);
       }
       function applyGrowth(prior,next,events,turn){
@@ -5578,7 +5579,7 @@
           </div>
           <div class="sheet-meta">
             <div class="sheet-name">${escapeHtml(pc.name)}</div>
-            <div class="sheet-tagline">${escapeHtml(pc.tagline || st.world)}</div>
+            <div class="sheet-tagline">${escapeHtml(st.powerGrowth?.enabled?`${pc.name} · Engine-managed Saiyan growth`:(pc.tagline || st.world))}</div>
             ${st.powerGrowth?.enabled?`<div class="chips-row"><span class="stat-chip gold">Base PL ${st.powerGrowth.basePower.toLocaleString("en-US")}</span><span class="stat-chip">Great Ape ${st.powerGrowth.greatApePower.toLocaleString("en-US")}</span></div>`:""}
             <div class="chips-row" style="margin-top:4px;">
               <span class="stat-chip gold">LV ${pc.level}</span>
@@ -5982,7 +5983,7 @@
             <textarea class="text-area" id="setContinuity" style="min-height:100px;">${escapeHtml(JSON.stringify(App.campaign.state.continuity||{enabled:false,facts:[]},null,2))}</textarea>
             <div class="field-hint">Owner-managed JSON: enabled, facts [{id,text,audience,mentions,forbidden}]. Audience contains NPC IDs, pc or public. Mentions and forbidden are literal phrases, not semantic truth checks. Use a disposable campaign first. Strict mode requires source evidence and limits replay to shared scenes.</div>
           </div>
-          ${App.campaign.state.preset==="dragonball"||App.campaign.state.world==="Dragon Ball"?`<div class="field-group"><label class="field-label" for="setGrowth">Saiyan battle-power growth (opt-in)</label><textarea class="text-area" id="setGrowth" ${App.campaign.state.powerGrowth?"readonly":""}>${escapeHtml(JSON.stringify(App.campaign.state.powerGrowth||null,null,2))}</textarea><div class="field-hint">Initially null. To activate on a disposable save, supply enabled:true, baselinePower, effectiveHours, referenceGravity and maximumGravity. Strict continuity and matching backend required. Existing ledgers are read-only. No historical gains are inferred.</div></div>`:""}
+          ${App.campaign.state.preset==="dragon-ball"||App.campaign.state.world==="Dragon Ball"?`<div class="field-group"><label class="field-label" for="setGrowth">Saiyan battle-power growth (opt-in)</label><textarea class="text-area" id="setGrowth" ${App.campaign.state.powerGrowth?"readonly":""}>${escapeHtml(JSON.stringify(App.campaign.state.powerGrowth||null,null,2))}</textarea><div class="field-hint">Initially null. To activate on a disposable save, supply enabled:true, baselinePower, effectiveHours, referenceGravity and maximumGravity. Strict continuity and matching backend required. Existing ledgers are read-only. No historical gains are inferred.</div></div>`:""}
         ` : ''}
 
         <div class="field-group">
