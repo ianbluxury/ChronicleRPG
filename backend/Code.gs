@@ -385,6 +385,7 @@ function planRestore(t,body,now){
           const position=String(prose).indexOf(e.evidence);
           if(position<last)fail('Belief evidence must follow narrative order.');last=position;used.add(e.id);
           const prior=beliefViews({beliefLedger:history},e.actorId).find(v=>v.topicId===e.topicId);
+          if(!prior&&e.topicId.startsWith('auto-topic-'))fail('Engine-generated belief topic IDs are reserved.');
           if(prior&&continuityText(prior.proposition)!==continuityText(e.proposition))fail('Belief topic proposition cannot be rewritten.');
           if(beliefViews({beliefLedger:history},e.actorId).some(v=>v.topicId!==e.topicId&&continuityText(v.proposition)===continuityText(e.proposition)))fail('Reuse the original belief topic.');
           if(!continuityContains(e.evidence,e.proposition)&&e.kind!=='resolve')fail('Belief event requires its proposition in exact evidence.');
