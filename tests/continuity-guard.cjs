@@ -81,6 +81,19 @@ function suite(html,backend){
   test("backend rejects forged power amount",()=>{const b=clone(gb);b.row.state.powerGrowth.basePower=999999999;reject(()=>gplan(b),"Power growth receipt or state mismatch")});
   test("backend rejects forged growth receipt",()=>{const b=clone(gb);b.turn.events.powerGrowth.delta=9000000;reject(()=>gplan(b),"Power growth receipt or state mismatch")});
   test("backend prevents resetting active ledger through settings",()=>{const row=clone(gold);row.state.powerGrowth.effectiveHours=0;reject(()=>B.planMutation(tables,{action:"editCampaign",row,expectedState:gold.state},"2026-01-01T00:00:00Z"),"Cannot reset active power growth")});
+  // Regression from Akuma chapters 130 and 133: a known actor must not relearn an established revelation.
+  const destruction={id:"planet-destruction",text:"Frieza destroyed Planet Vegeta.",audience:["pc","ally"],mentions:["Frieza destroyed Planet Vegeta"],forbidden:[],knownDenials:["my whole life i've been told a rock fell out of the sky","i thought it was a meteor","if you're not, then everything i have done since i was a boy has been done in the house of my father's murderer"]};
+  const ds=clone(st);ds.continuity={enabled:true,facts:[destruction]};
+  const denial="My whole life I've been told a rock fell out of the sky.";
+  const dp={...p,continuityEvidence:{speech:[{speakerId:"ally",quote:denial}]}};
+  const dq='Ally says, "'+denial+'"';
+  test("known actor cannot replay the Akuma revelation",()=>reject(()=>E.validateContinuity(ds,ns,dp,dq),"Knowledge regression"));
+  test("backend rejects the same knowledge regression",()=>reject(()=>B.validateContinuity(ds,ns,dp,dq),"Knowledge regression"));
+  test("denial cannot bypass attribution",()=>reject(()=>E.validateContinuity(ds,ns,p,dq),"Attribute denial"));
+  test("unaware actor may hold the meteor explanation",()=>{const u=clone(ds);u.continuity.facts[0].audience=["pc"];E.validateContinuity(u,ns,dp,dq);B.validateContinuity(u,ns,dp,dq)});
+  test("prior verified communication also prevents regression",()=>{const u=clone(ds);u.continuity.facts[0].audience=["pc"];const n=clone(ns);n[0].intelligence={knowledge:[{id:destruction.id,text:destruction.text,continuityVerified:true}]};reject(()=>E.validateContinuity(u,n,dp,dq),"Knowledge regression")});
+  test("historical recollection without renewed ignorance remains valid",()=>E.validateContinuity(ds,ns,p,'Ally says, "They told us it was a meteor back then. I know better now."'));
+  test("denial rules preserved by owner policy normalization",()=>assert(E.continuityConfig(ds.continuity).facts[0].knownDenials.length===3));
   return passed;
 }
 const passed=suite(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),fs.readFileSync(path.join(__dirname,'../backend/Code.gs'),'utf8'));
