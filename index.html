@@ -3441,9 +3441,9 @@
         const strings=(a,max)=>Array.isArray(a)&&a.length<=32&&a.every(x=>txt(x,max));
         const seen=new Set();
         return {enabled:v.enabled,facts:v.facts.map(f=>{
-          if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240))throw Error('Invalid or duplicate continuity fact');
+          if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240)||!strings(f.knownDenials||[],240))throw Error('Invalid or duplicate continuity fact');
           seen.add(f.id);
-          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])]};
+          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])],...(f.knownDenials?.length?{knownDenials:[...new Set(f.knownDenials)]}:{})};
         })};
       }
       function continuityPolicy(state){return continuityConfig(state.continuity);}
@@ -3536,6 +3536,14 @@
         if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
         for(const f of cfg.facts){
           for(const bad of f.forbidden)if([prose,...updates].some(v=>continuityContains(v,bad)))fail('Contradiction of '+f.id+': '+bad);
+          // A denial is actor-relative: someone who never learned the fact may still believe the old story.
+          for(const q of quotes){
+            if(!(f.knownDenials||[]).some(m=>continuityContains(q.text,m)))continue;
+            const matches=speech.filter(s=>s.quote===q.text);
+            if(matches.length!==1)fail('Attribute denial mentioning '+f.id+' to one speaker.');
+            const id=matches[0].speakerId,disclosure=accepted.get(id+'::'+f.id);
+            if(continuityKnown(f,id,npcs)||(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail('Knowledge regression for '+id+': '+f.id+'. Repair the dialogue rather than replaying the revelation.');
+          }
           if(!f.mentions.length||f.audience.includes('public'))continue;
           for(const g of patch.knowledge||[])if(g.id!==f.id&&f.mentions.some(m=>continuityContains(g.text,m)))fail('Registered private fact cannot be introduced under another ID: '+f.id+'.');
           if([patch.publicEvent,patch.rumor].some(v=>f.mentions.some(m=>continuityContains(v,m))))fail('Private registered fact cannot enter public event or rumor: '+f.id+'.');
@@ -3615,7 +3623,7 @@
         const actors=['pc',...(state.present||[])];
         const views=actors.map(id=>({id,facts:cfg.facts.filter(f=>continuityKnown(f,id,npcs)).map(f=>({id:f.id,text:f.text}))}));
         return [...lines,'=== OWNER-MANAGED CONTINUITY GUARD ===',
-          'The narrator may not change registered facts. Actor views are separate. A private fact absent from an actor view is not theirs to know without witnessed disclosure. Other narrator context is not actor knowledge.',
+          'The narrator may not change registered facts. Actor views are separate. knownDenials lists literal phrases that contradict a fact only for actors who already know it. Attribute any matching quoted denial in continuityEvidence.speech; do not make informed actors relearn established facts. Unknown actors may still hold mistaken beliefs. A private fact absent from an actor view is not theirs to know without witnessed disclosure. Other narrator context is not actor knowledge.',
           JSON.stringify({facts:cfg.facts.filter(f=>actors.some(id=>continuityKnown(f,id,npcs))),views}),
           'For quoted dialogue mentioning registered private facts, emit continuityEvidence.speech [{speakerId,quote}] with exact dialogue without quotation marks; pc is the protagonist. Each knowledge grant requires exact prose evidence, and communication must identify the authorized source speaker and quote. Every non-null NPC memory requires memoryEvidence, an exact chapter substring. When travel, cutaways, or different groups are narrated, emit continuityEvidence.scenes [{location,participants,excerpt}] with ordered unique exact prose excerpts and IDs of actual participants; information transfers require source and recipient in the same scene. Ordinary memories are subjective, not authority for knowledge grants. For publicEvent/rumor, include publicEvidence/rumorEvidence exact prose substrings; never broadcast a registered private fact.',
           'Optional patch.time.minuteOfDay is an exact 0–1439 clock only when established; omit if unknown. continuityEvidence.activities [{id,actorId,kind,minutes,certainty,evidence,gravity}] records a completed training/travel/rest/other segment; stable unique id, certainty exact/estimated/unknown; minutes null when unknown. No invented precision, no duplicate activity. Do not emit patch.continuity.',JSON.stringify({lastConfirmedClock:state.continuityClock||null,recentActivityIds:(state.activityLedger||[]).slice(-40).map(a=>a.id)})];
