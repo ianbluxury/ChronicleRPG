@@ -2648,7 +2648,7 @@
           const entryKey=id+'::'+factId;
           if(!factId||!text||seen.has(entryKey))continue;seen.add(entryKey);
           const previous=(prior.get(id)?.intelligence?.knowledge||[]).find(f=>f.id===factId);
-          if(previous)continue;
+          if(previous&&(!continuity?.enabled||previous.continuityVerified===true))continue;
           let sourceId=null,allowed=false;
           if(fact.source==='witness')allowed=sceneIds.has(id);
           else if(fact.source==='communication'){
@@ -2667,7 +2667,9 @@
           touch(id);
           npc.intelligence=npc.intelligence||{};
           const list=npc.intelligence.knowledge||(npc.intelligence.knowledge=[]);
-          list.push({id:factId,text:text.slice(0,600),source:fact.source,sourceId,turn,...(continuity?.enabled?{continuityVerified:true,evidence:fact.evidence}:{})});
+          const entry={id:factId,text:text.slice(0,600),source:fact.source,sourceId,turn,...(continuity?.enabled?{continuityVerified:true,evidence:fact.evidence}:{})};
+          const existingIndex=list.findIndex(k=>k.id===factId);
+          if(existingIndex>=0)list[existingIndex]=entry;else list.push(entry);
           events.knowledge.push({npcId:id,factId,source:fact.source,sourceId});
         }
       }
@@ -3452,7 +3454,7 @@
           const prior=t.snapshot?.campaignState||{time:all[i-1]?.statePatch?.time,present:all[i-1]?.statePatch?.present};
           const end=t.statePatch;
           return prior.time?.location===location&&end?.time?.location===location&&[...present].every(id=>(prior.present||[]).includes(id)&&(end.present||[]).includes(id))&&
-            !(end.continuityEvidence?.scenes||[]).some(x=>x.location!==location||[...present].some(id=>!x.participants.includes(id)));
+            (!end.continuityEvidence?.scenes||Array.isArray(end.continuityEvidence.scenes)&&!end.continuityEvidence.scenes.some(x=>!x||x.location!==location||!Array.isArray(x.participants)||[...present].some(id=>!x.participants.includes(id))));
         });
       }
       function continuityEvidence(e,prose){return typeof e==='string'&&e.trim().length>=3&&e.length<=1200&&String(prose||'').includes(e);}
@@ -6177,7 +6179,7 @@
     }
 
     function openContinuityRepair(raw,mode,input,message){
-      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,model:App.lastModelUsed,mode,input,raw};
+      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw};
       openModal('Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">Edit the conflicting passage and corresponding state evidence, or close to retry the original move. Saving this edit makes no extra AI request.</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>');
     }
     async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false) {
@@ -6203,6 +6205,7 @@
       }
       if (!parsed.ok) {
         App.isSaving = false;
+        if(manualRepair){updateInputState();openContinuityRepair(rawReply,mode,playerInput,parsed.error||'Invalid edited response');return false;}
         $('moveInput').value = playerInput;
         autoResizeTextarea();
         renderStoryFeed();
@@ -6241,6 +6244,7 @@
         events.parseError = parsed.error || 'Could not parse <<<STATE>>> JSON.';
       }
 
+      if(manualRepair)events.manualContinuityRepair=true;
       const newTurn = {
         id: turnId,
         turnNumber: nextTurnNumber,
@@ -7262,8 +7266,8 @@
 
       if(e.target.id==='saveContinuityRepair'){
         const d=App.continuityDraft;
-        if(!d||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||App.isSaving||App.isStreaming||App.pendingUnsavedTurn){showToast('Draft is stale or a save is pending.','error');return;}
-        const raw=$('continuityRepairText').value;App.continuityDraft=null;App.lastModelUsed=d.model;closeModal();await finalizeRawReply(raw,d.mode,d.input,true);return;
+        if(!d||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs])||App.isSaving||App.isStreaming||App.pendingUnsavedTurn){showToast('Draft is stale or a save is pending.','error');return;}
+        const raw=$('continuityRepairText').value;App.continuityDraft=null;App.lastModelUsed=d.model;closeModal();const saved=await finalizeRawReply(raw,d.mode,d.input,true);if(saved){$('moveInput').value='';autoResizeTextarea();}return;
       }
       if (e.target.id === 'saveSettingsBtn') {
         let continuityConfig=null;
