@@ -41,3 +41,87 @@ Audience is a starting example, not a complete migration: audit witnessed disclo
 6. Verify unchanged unrelated state and exact rollback on the disposable copy before promoting a matching frontend/backend. Existing live gameplay remains unchanged until deployment and explicit migration.
 
 Remaining architectural limitations: model-supplied prose and evidence are not independently semantic-verified; universal automatic fact extraction, belief revision, autonomous world simulation and live-save migration remain future work.
+
+## Epistemic audit expansion (opt-in, development only)
+
+Set "epistemicAudit": true on an enabled continuity policy. The matched backend must advertise "epistemicAudit": true in ping before settings or commits. Existing policies keep their original shape and behavior.
+
+Example owner fact fields (in addition to existing text, audience, mentions, forbidden and knownDenials):
+
+```json
+{
+  "epistemicAudit": true,
+  "facts": [
+    {
+      "id": "planet-destruction",
+      "text": "Frieza destroyed Planet Vegeta.",
+      "audience": [
+        "pc",
+        "vegeta",
+        "raditz"
+      ],
+      "mentions": [
+        "Frieza destroyed Planet Vegeta"
+      ],
+      "forbidden": [],
+      "denialPatterns": [
+        [
+          [
+            "always",
+            "all my life",
+            "still believe",
+            "never knew",
+            "only knew"
+          ],
+          [
+            "meteor",
+            "asteroid",
+            "space rock",
+            "celestial object"
+          ]
+        ],
+        [
+          [
+            "frieza"
+          ],
+          [
+            "did not",
+            "didn't",
+            "never"
+          ],
+          [
+            "destroy",
+            "destroyed",
+            "kill"
+          ]
+        ]
+      ],
+      "affirmationPatterns": [
+        [
+          [
+            "frieza"
+          ],
+          [
+            "destroyed",
+            "annihilated",
+            "obliterated"
+          ],
+          [
+            "planet vegeta",
+            "our world",
+            "homeworld"
+          ]
+        ]
+      ]
+    }
+  ]
+}
+```
+
+Each pattern matches ALL groups, each group matches ANY of its literal token-bounded phrases. Patterns are not regexes or a semantic oracle. Narrow them to the relevant proposition; ambiguous mixtures of past misconceptions and present knowledge may require repair or owner review. Keep the original denial phrases as additional safeguards.
+
+Every quoted line requires ordered speech evidence with zero-based quoteIndex and claims (empty for unrelated dialogue); non-dialogue knowledge/mental assertions require thoughts evidence with actorId, excerpt and claims. A claim names a factId and stance: knows, denies, ignorant, recalls, or questions. Known actors cannot deny or claim ignorance. Unknown actors cannot claim knowledge or recollection without prior verified acquisition. Compositional denial checks run independently of the reported claims. Explicitly review indirect speech, lies, sarcasm, ambiguous paraphrases, and any omitted claims; self-reported evidence is not independent semantic verification.
+
+Previously verified actor knowledge is added to the canonical fact lookup and the relevant actor views without recency truncation. New directly observed propositions must have a stable ID and exact canonical text in non-dialogue evidence. Do not turn hearsay into verified knowledge; use subjective memory for unverified reports. Reuse IDs; conflicting canonical text fails closed for owner reconciliation. Verified grants are persisted through existing turn/undo machinery; the backend rejects a commit omitting a validated grant. No new sheet schema is introduced. Existing verified entries are not independently audited against old prose; reconcile historical records on a copy before enabling. The narrator still proposes extraction and claims; the validator cannot prove that every proposition was extracted, that evidence establishes real-world truth, or that attribution is semantically correct. There is no guarantee against every possible paraphrase.
+
+Do not activate on Akuma's live save or promote to main until the matching Apps Script build, disposable migration, replay/correction of chapter 133, actual provider and deployed acceptance, and rollback gates above are satisfied. No live deployment is performed by this source change.

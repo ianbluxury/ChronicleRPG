@@ -189,11 +189,15 @@ function planRestore(t,body,now){
         const id=x=>typeof x==='string'&&/^[a-z0-9][a-z0-9_-]{0,79}$/.test(x)&&!['constructor','prototype','__proto__'].includes(x);
         const txt=(x,max)=>typeof x==='string'&&x.trim().length>0&&x.length<=max;
         const strings=(a,max)=>Array.isArray(a)&&a.length<=32&&a.every(x=>txt(x,max));
+        const patterns=a=>Array.isArray(a)&&a.length<=16&&a.every(p=>Array.isArray(p)&&p.length>=2&&p.length<=8&&p.every(g=>Array.isArray(g)&&g.length>=1&&g.length<=16&&g.every(x=>txt(x,120)&&/[\p{L}\p{N}]/u.test(x))));
+        if(v.epistemicAudit!==undefined&&typeof v.epistemicAudit!=='boolean')throw Error('Invalid epistemic audit setting');
+        if(v.epistemicAudit===true&&!v.enabled)throw Error('Epistemic audit requires strict continuity');
         const seen=new Set();
-        return {enabled:v.enabled,facts:v.facts.map(f=>{
+        return {enabled:v.enabled,...(v.epistemicAudit===true?{epistemicAudit:true}:{}),facts:v.facts.map(f=>{
           if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240)||!strings(f.knownDenials||[],240))throw Error('Invalid or duplicate continuity fact');
+          if((f.denialPatterns!==undefined||f.affirmationPatterns!==undefined)&&(!v.epistemicAudit||!patterns(f.denialPatterns||[])||!patterns(f.affirmationPatterns||[])))throw Error('Invalid epistemic patterns');
           seen.add(f.id);
-          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])],...(f.knownDenials?.length?{knownDenials:[...new Set(f.knownDenials)]}:{})};
+          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])],...(f.knownDenials?.length?{knownDenials:[...new Set(f.knownDenials)]}:{}),...(f.denialPatterns?.length?{denialPatterns:f.denialPatterns.map(p=>p.map(g=>[...g]))}:{}),...(f.affirmationPatterns?.length?{affirmationPatterns:f.affirmationPatterns.map(p=>p.map(g=>[...g]))}:{})};
         })};
       }
       function continuityPolicy(state){return continuityConfig(state.continuity);}
@@ -214,6 +218,92 @@ function planRestore(t,body,now){
       }
       function continuityEvidence(e,prose){return typeof e==='string'&&e.trim().length>=3&&e.length<=1200&&String(prose||'').includes(e);}
       function continuityQuotes(prose){return [...String(prose||'').matchAll(/“([^”\n]+)”|"([^"\n]+)"/g)].map(m=>({text:m[1]||m[2],index:m.index}));}
+      // Phrase groups are conjunctions of alternatives, with token boundaries.
+      // They are deterministic lexical checks, not a general semantic oracle.
+      function epistemicMatches(value,patterns){
+        const words=x=>' '+continuityText(x).replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+        const hay=words(value);
+        return (patterns||[]).some(pattern=>pattern.every(group=>group.some(phrase=>hay.includes(words(phrase)))));
+      }
+      function epistemicFacts(cfg,npcs){
+        const facts=new Map(cfg.facts.map(f=>[f.id,f]));
+        for(const npc of npcs)for(const k of npc.intelligence?.knowledge||[]){
+          if(k.continuityVerified!==true)continue;
+          if(typeof k.id!=='string'||typeof k.text!=='string'||!k.text.trim())throw Error('Continuity: Invalid verified knowledge entry.');
+          const f=facts.get(k.id);
+          if(f&&continuityText(f.text)!==continuityText(k.text))throw Error('Continuity: Conflicting verified knowledge for '+k.id+'; owner reconciliation required.');
+          if(!f)facts.set(k.id,{id:k.id,text:k.text,audience:[],mentions:[k.text],forbidden:[]});
+        }
+        return [...facts.values()];
+      }
+      function validateEpistemic(cfg,state,npcs,patch,prose,quotes,speech,actors,accepted,shared,fail){
+        if(!cfg.epistemicAudit)return;
+        const facts=epistemicFacts(cfg,npcs),byId=new Map(facts.map(f=>[f.id,f]));
+        // Material knowledge proposed by the narrator must use stable IDs and an
+        // exact witnessed proposition for new facts; hearsay is not world truth.
+        const newFacts=new Map();
+        for(const g of patch.knowledge||[]){
+          if(!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(g.id)||['constructor','prototype','__proto__'].includes(g.id))fail('Epistemic knowledge requires a stable fact ID.');
+          const f=byId.get(g.id)||newFacts.get(g.id);
+          if(f&&continuityText(f.text)!==continuityText(g.text))fail('Verified proposition cannot be redefined: '+g.id+'.');
+          if([...facts,...newFacts.values()].some(x=>x.id!==g.id&&continuityText(x.text)===continuityText(g.text)))fail('Existing proposition requires its original fact ID: '+g.id+'.');
+          if(!byId.has(g.id)){
+            if(!continuityContains(g.evidence,g.text)||g.source==='communication'||quotes.some(q=>q.text.includes(g.evidence)||g.evidence.includes(q.text)))fail('New proposition requires exact direct non-dialogue observation: '+g.id+'. Record unverified reports as subjective memories.');
+            newFacts.set(g.id,{id:g.id,text:g.text,audience:[],mentions:[g.text],forbidden:[]});
+          }
+        }
+        const all=[...facts,...newFacts.values()];
+        const knownAt=(f,id,index)=>continuityKnown(f,id,npcs)||(()=>{const g=accepted.get(id+'::'+f.id);return !!g&&String(prose).indexOf(g.evidence)<index;})();
+        const check=(id,excerpt,index,claims)=>{
+          if(!actors.has(id)||!Array.isArray(claims)||claims.length>128)fail('Epistemic audit requires actor and claims array.');
+          const seen=new Set();
+          for(const c of claims){
+            const f=c&&all.find(x=>x.id===c.factId);
+            if(!f||seen.has(c.factId)||!['knows','denies','ignorant','recalls','questions'].includes(c.stance))fail('Invalid or duplicate epistemic claim.');
+            seen.add(c.factId);
+            const known=knownAt(f,id,index);
+            if(known&&['denies','ignorant'].includes(c.stance))fail('Knowledge regression for '+id+': '+f.id+'.');
+            if(!known&&['knows','recalls'].includes(c.stance))fail(id+' has no authorized knowledge of '+f.id+'.');
+          }
+          for(const f of all){
+            const known=knownAt(f,id,index);
+            if(known&&epistemicMatches(excerpt,f.denialPatterns))fail('Knowledge regression for '+id+': '+f.id+' (compositional denial).');
+            // Exact positive markers for learned facts and configured paraphrases.
+            if((f.mentions||[]).some(m=>continuityContains(excerpt,m))||epistemicMatches(excerpt,f.affirmationPatterns)){
+              if(!seen.has(f.id))fail('Missing epistemic claim for '+id+': '+f.id+'.');
+              const c=claims.find(x=>x.factId===f.id);
+              if(!known&&c.stance!=='questions'&&c.stance!=='denies'&&c.stance!=='ignorant')fail(id+' has no authorized knowledge of '+f.id+'.');
+            }
+          }
+        };
+        if(speech.length!==quotes.length)fail('Epistemic audit requires attribution and claims for every quoted line.');
+        for(let i=0;i<quotes.length;i++){
+          const q=quotes[i],s=speech[i];
+          if(s.quote!==q.text||s.quoteIndex!==i)fail('Epistemic dialogue must be indexed in exact chapter order.');
+          if((patch.continuityEvidence?.scenes||[]).length){
+            // Repeated identical text is ambiguous in the existing scene validator.
+            if(quotes.filter(x=>x.text===q.text).length!==1)fail('Repeated identical dialogue needs distinct wording for scene attribution.');
+          }
+          check(s.speakerId,q.text,q.index,s.claims);
+        }
+        const thoughts=patch.continuityEvidence?.thoughts;
+        if(!Array.isArray(thoughts)||thoughts.length>128)fail('Epistemic audit requires a thoughts array (empty when none).');
+        for(const m of thoughts){
+          if(!m||!continuityEvidence(m.excerpt,prose)||String(prose).indexOf(m.excerpt)!==String(prose).lastIndexOf(m.excerpt)||quotes.some(q=>m.excerpt.includes(q.text)))fail('Invalid or ambiguous non-dialogue epistemic evidence.');
+          shared([m.actorId],m.excerpt);
+          check(m.actorId,m.excerpt,String(prose).indexOf(m.excerpt),m.claims);
+        }
+        // A verified learned proposition is private to its witnesses/recipients.
+        for(const f of all){
+          if(f.audience.includes('public'))continue;
+          if([patch.rumor,patch.publicEvent].some(x=>(f.mentions||[]).some(m=>continuityContains(x,m))||epistemicMatches(x,f.affirmationPatterns)))fail('Private epistemic proposition cannot enter public event or rumor: '+f.id+'.');
+          for(const n of patch.npcs||[]){
+            const fields=[n.memory,n.agenda,n.look,...Object.values(n.profile||{})];
+            if(fields.some(x=>(f.mentions||[]).some(m=>continuityContains(x,m))||epistemicMatches(x,f.affirmationPatterns))&&!continuityKnown(f,n.id,npcs)&&!accepted.has(n.id+'::'+f.id))fail('Unproven private epistemic proposition in '+n.id+': '+f.id+'.');
+            if(knownAt(f,n.id,Infinity)&&fields.some(x=>epistemicMatches(x,f.denialPatterns)))fail('Knowledge regression in '+n.id+' state: '+f.id+'.');
+          }
+        }
+      }
       function validateContinuity(state,npcs,patch,prose){
         const cfg=continuityPolicy(state);
         if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');return;}
@@ -281,6 +371,7 @@ function planRestore(t,body,now){
           if(accepted.has(g.npcId+'::'+g.id))fail('Duplicate knowledge grant.');
           accepted.set(g.npcId+'::'+g.id,g);
         }
+        validateEpistemic(cfg,state,npcs,patch,prose,quotes,speech,actors,accepted,shared,fail);
         const updates=(patch.npcs||[]).flatMap(n=>[n.look,n.memory,n.agenda,...Object.values(n.profile||{})]);
         if(patch.publicEvent){if(!continuityEvidence(audit.publicEvidence,prose))fail('Public event needs exact chapter evidence.');for(const id of patch.witnesses||[])shared([id],audit.publicEvidence);}
         if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
@@ -384,6 +475,10 @@ function verifyContinuityCommit(t,old,r,n,u){
   need(stable(r.state.powerGrowth)===stable(expected.powerGrowth)&&stable(u.events?.powerGrowth)===stable(events.powerGrowth),'Power growth receipt or state mismatch');
   for(const k of ['time','continuityClock','activityLedger'])need(stable(r.state[k])===stable(expected[k]),'Continuity state mismatch: '+k);
   need(stable(u.events?.elapsedMinutes)===stable(events.elapsedMinutes)&&stable(u.events?.activities)===stable(events.activities),'Continuity activity receipt mismatch');
+  if(cfg.epistemicAudit)for(const g of p.knowledge||[]){
+    const priorNpc=prior.find(x=>x.id===g.npcId),committed=n.find(x=>x.id===g.npcId)||priorNpc;
+    need((committed?.intelligence?.knowledge||[]).some(k=>k.id===g.id&&k.continuityVerified===true&&continuityText(k.text)===continuityText(g.text)),'Missing committed epistemic knowledge: '+g.npcId+'::'+g.id);
+  }
   for(const npc of n){
     const previous=prior.find(x=>x.id===npc.id),before=previous?.intelligence?.knowledge||[],after=npc.intelligence?.knowledge||[];
     const ids=new Set();
@@ -518,7 +613,7 @@ function doPost(e){let lock=null,locked=false;try{
   const props=PropertiesService.getScriptProperties();need(auth(props.getProperty('CHRONICLE_SECRET'),b),'Unauthorized');
   const id=props.getProperty('CHRONICLE_SPREADSHEET_ID');need(id,'Not configured');lock=LockService.getScriptLock();locked=lock.tryLock(20000);need(locked,'Busy; retry');
   const ss=SpreadsheetApp.openById(id),vals=m=>Array.from(m.values(),r=>r.value);
-  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
+  if(b.action==='ping')return out({ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,powerGrowth:true,limitedStaging:true,sheetName:ss.getName()});
   if(b.action==='getBundle'){
     need(key(b.campaignId),'Invalid campaign ID');
     const {t}=readTables(ss,TABLES);const campaign=value(t.App_Campaigns,b.campaignId);need(campaign,'Campaign not found');

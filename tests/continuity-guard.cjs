@@ -94,6 +94,50 @@ function suite(html,backend){
   test("prior verified communication also prevents regression",()=>{const u=clone(ds);u.continuity.facts[0].audience=["pc"];const n=clone(ns);n[0].intelligence={knowledge:[{id:destruction.id,text:destruction.text,continuityVerified:true}]};reject(()=>E.validateContinuity(u,n,dp,dq),"Knowledge regression")});
   test("historical recollection without renewed ignorance remains valid",()=>E.validateContinuity(ds,ns,p,'Ally says, "They told us it was a meteor back then. I know better now."'));
   test("denial rules preserved by owner policy normalization",()=>assert(E.continuityConfig(ds.continuity).facts[0].knownDenials.length===3));
+  // Opt-in epistemic audit: compositional denial, complete speech claims,
+  // persistent learned facts, frontend/backend parity and transactional guard.
+  const ep=clone(ds);ep.continuity.epistemicAudit=true;
+  ep.continuity.facts[0].denialPatterns=[
+    [["always","all my life","still believe","never knew","only knew"],["meteor","asteroid","space rock","celestial object"]],
+    [["frieza"],["did not","didn't","never"],["destroy","destroyed","kill"]]
+  ];
+  ep.continuity.facts[0].affirmationPatterns=[[["frieza"],["destroyed","annihilated","obliterated"],["planet vegeta","our world","homeworld"]]];
+  const talk=(q,claims=[],speakerId="ally")=>({...p,continuityEvidence:{speech:[{speakerId,quote:q,quoteIndex:0,claims}],thoughts:[]}});
+  const line=q=>'Ally says, "'+q+'"';
+  const both=(s,n,patch,prose)=>{E.validateContinuity(s,n,patch,prose);B.validateContinuity(s,n,patch,prose)};
+  const blocked=(s,n,patch,prose,reason)=>{reject(()=>E.validateContinuity(s,n,patch,prose),reason);reject(()=>B.validateContinuity(s,n,patch,prose),reason)};
+  test("epistemic option and groups survive normalization",()=>assert(E.continuityConfig(ep.continuity).facts[0].denialPatterns.length===2&&E.continuityConfig(ep.continuity).epistemicAudit));
+  test("epistemic patterns cannot silently run in legacy mode",()=>{const u=clone(ep);delete u.continuity.epistemicAudit;reject(()=>E.continuityConfig(u.continuity),"Invalid epistemic patterns")});
+  test("unknown paraphrase of the meteor regression blocked even with omitted claims",()=>{const q="All my life I believed an asteroid wiped us out.";blocked(ep,ns,talk(q),line(q),"compositional denial")});
+  test("another paraphrase blocked",()=>{const q="I still believe a space rock ended our civilization.";blocked(ep,ns,talk(q),line(q),"compositional denial")});
+  test("explicit model-reported ignorance blocked without lexical match",()=>{const q="That is news to me.";blocked(ep,ns,talk(q,[{factId:destruction.id,stance:"ignorant"}]),line(q),"Knowledge regression")});
+  test("unaware actor may still believe false account",()=>{const u=clone(ep);u.continuity.facts[0].audience=["pc"];const q="I still believe a space rock ended our civilization.";both(u,ns,talk(q,[{factId:destruction.id,stance:"denies"}]),line(q))});
+  test("past recollection without current ignorance is valid",()=>{const q="They told us it was a meteor back then. I know better now.";both(ep,ns,talk(q,[{factId:destruction.id,stance:"recalls"}]),line(q))});
+  test("positive paraphrase needs structured claim",()=>{const q="Frieza annihilated our world.";blocked(ep,ns,talk(q),line(q),"Missing epistemic claim")});
+  test("informed actor can affirm paraphrased fact",()=>{const q="Frieza annihilated our world.";both(ep,ns,talk(q,[{factId:destruction.id,stance:"knows"}]),line(q))});
+  test("unaware actor cannot assert known fact",()=>{const u=clone(ep);u.continuity.facts[0].audience=["pc"];const q="Frieza annihilated our world.";blocked(u,ns,talk(q,[{factId:destruction.id,stance:"knows"}]),line(q),"no authorized knowledge")});
+  test("every quote requires indexed claims",()=>blocked(ep,ns,p,'Ally says, "Good morning."',"every quoted line"));
+  test("duplicate quote index rejected",()=>{const q="Good morning.";const a=talk(q);a.continuityEvidence.speech[0].quoteIndex=1;blocked(ep,ns,a,line(q),"exact chapter order")});
+  test("ordinary dialogue remains valid",()=>both(ep,ns,talk("Good morning."),line("Good morning.")));
+  test("narrated mental regression rejected",()=>{const excerpt="Ally still believed the meteor account.";const a={...p,continuityEvidence:{speech:[],thoughts:[{actorId:"ally",excerpt,claims:[{factId:destruction.id,stance:"ignorant"}]}]}};blocked(ep,ns,a,excerpt,"Knowledge regression")});
+  const learned="The harbor gate is locked.",learnedId="harbor-gate-locked";
+  const fresh={...p,continuityEvidence:{speech:[],thoughts:[]},knowledge:[{npcId:"ally",id:learnedId,text:learned,source:"witness",evidence:learned}]};
+  let learnedState;
+  test("new directly witnessed fact persists automatically",()=>{both(ep,ns,fresh,learned);learnedState=E.applyTurnPatch(ep,ns,fresh,2,learned);assert(learnedState.nextNpcs.find(n=>n.id==="ally").intelligence.knowledge.some(k=>k.id===learnedId&&k.continuityVerified))});
+  test("learned fact is present in future narrator knowledge view",()=>{const pr=E.buildTurnMessages(learnedState.nextState,learnedState.nextNpcs,[],"do","Wait.","").map(m=>m.content).join("\n");assert(pr.includes(learnedId)&&pr.includes(learned)&&pr.includes("EPISTEMIC AUDIT"))});
+  test("new fact cannot be inferred from unrelated evidence",()=>{const a=clone(fresh);a.knowledge[0].text="The king is dead.";blocked(ep,ns,a,learned,"exact direct non-dialogue observation")});
+  test("hearsay cannot become verified world fact by witnessing dialogue",()=>{const a=talk(learned);a.knowledge=fresh.knowledge;blocked(ep,ns,a,line(learned),"exact direct non-dialogue observation")});
+  test("prior verified fact cannot be redefined under same ID",()=>{const a=clone(fresh);a.knowledge[0].text="The harbor gate is open.";a.knowledge[0].evidence=a.knowledge[0].text;blocked(learnedState.nextState,learnedState.nextNpcs,a,a.knowledge[0].text,"cannot be redefined")});
+  test("prior verified fact cannot be duplicated under another ID",()=>{const a=clone(fresh);a.knowledge[0].id="other-gate";blocked(learnedState.nextState,learnedState.nextNpcs,a,learned,"original fact ID")});
+  test("learned fact cannot be forgotten in later dialogue",()=>{const q="I have no idea whether the gate is locked.";blocked(learnedState.nextState,learnedState.nextNpcs,talk(q,[{factId:learnedId,stance:"ignorant"}]),line(q),"Knowledge regression")});
+  test("private learned fact cannot enter public rumor",()=>{const a={...p,rumor:learned,continuityEvidence:{speech:[],thoughts:[],rumorEvidence:learned}};blocked(learnedState.nextState,learnedState.nextNpcs,a,learned,"Private epistemic proposition")});
+  test("learned proposition cannot leak to absent NPC view",()=>{const s=clone(learnedState.nextState);s.present=["remote"];const pr=E.buildTurnMessages(s,learnedState.nextNpcs,[],"do","Wait.","").map(m=>m.content).join("\n");assert(!pr.includes(learnedId)&&!pr.includes(learned))});
+  const erow={id:"epistemic",world:ep.world,state:ep};
+  const etables={App_Campaigns:new Map([["epistemic",{value:erow,index:1}]]),App_Characters:new Map(ns.map((n,i)=>["epistemic::"+n.id,{value:{...n,campaign_id:"epistemic",row_key:"epistemic::"+n.id},index:i+1}])),App_Turns:new Map()};
+  const eb={row:{...erow,state:learnedState.nextState},npcs:learnedState.upsertedNpcs,turn:{id:"epistemic-t2",turnNumber:2,mode:"do",playerInput:"Check gate.",prose:learned,statePatch:fresh,events:learnedState.events,snapshot:learnedState.snapshot}};
+  const eplan=b=>B.planCommit(etables,b,"2026-01-01T00:00:00Z","epistemic");
+  test("backend accepts actual learned-fact commit",()=>assert(eplan(eb).writes.length>=3));
+  test("backend rejects omitted committed learned fact",()=>{const a=clone(eb);a.npcs.find(n=>n.id==="ally").intelligence.knowledge=[];reject(()=>eplan(a),"Missing committed epistemic knowledge")});
   return passed;
 }
 const passed=suite(fs.readFileSync(path.join(__dirname,'../index.html'),'utf8'),fs.readFileSync(path.join(__dirname,'../backend/Code.gs'),'utf8'));
