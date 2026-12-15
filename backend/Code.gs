@@ -191,9 +191,9 @@ function planRestore(t,body,now){
         const strings=(a,max)=>Array.isArray(a)&&a.length<=32&&a.every(x=>txt(x,max));
         const seen=new Set();
         return {enabled:v.enabled,facts:v.facts.map(f=>{
-          if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240))throw Error('Invalid or duplicate continuity fact');
+          if(!f||!id(f.id)||seen.has(f.id)||!txt(f.text,600)||!Array.isArray(f.audience)||f.audience.length>128||!f.audience.every(id)||!strings(f.mentions||[],160)||!strings(f.forbidden||[],240)||!strings(f.knownDenials||[],240))throw Error('Invalid or duplicate continuity fact');
           seen.add(f.id);
-          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])]};
+          return {id:f.id,text:f.text,audience:[...new Set(f.audience)],mentions:[...new Set(f.mentions||[])],forbidden:[...new Set(f.forbidden||[])],...(f.knownDenials?.length?{knownDenials:[...new Set(f.knownDenials)]}:{})};
         })};
       }
       function continuityPolicy(state){return continuityConfig(state.continuity);}
@@ -286,6 +286,14 @@ function planRestore(t,body,now){
         if(patch.rumor&&!continuityEvidence(audit.rumorEvidence,prose))fail('Rumor needs narrated evidence.');
         for(const f of cfg.facts){
           for(const bad of f.forbidden)if([prose,...updates].some(v=>continuityContains(v,bad)))fail('Contradiction of '+f.id+': '+bad);
+          // A denial is actor-relative: someone who never learned the fact may still believe the old story.
+          for(const q of quotes){
+            if(!(f.knownDenials||[]).some(m=>continuityContains(q.text,m)))continue;
+            const matches=speech.filter(s=>s.quote===q.text);
+            if(matches.length!==1)fail('Attribute denial mentioning '+f.id+' to one speaker.');
+            const id=matches[0].speakerId,disclosure=accepted.get(id+'::'+f.id);
+            if(continuityKnown(f,id,npcs)||(disclosure&&String(prose).indexOf(disclosure.evidence)<q.index))fail('Knowledge regression for '+id+': '+f.id+'. Repair the dialogue rather than replaying the revelation.');
+          }
           if(!f.mentions.length||f.audience.includes('public'))continue;
           for(const g of patch.knowledge||[])if(g.id!==f.id&&f.mentions.some(m=>continuityContains(g.text,m)))fail('Registered private fact cannot be introduced under another ID: '+f.id+'.');
           if([patch.publicEvent,patch.rumor].some(v=>f.mentions.some(m=>continuityContains(v,m))))fail('Private registered fact cannot enter public event or rumor: '+f.id+'.');
