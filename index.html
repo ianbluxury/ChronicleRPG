@@ -2575,6 +2575,7 @@
           const path='npcs['+i+'] ('+n.name+')';
           optional(n,'profile',v=>allowedKeys(v,profileKeys,x=>str(x)&&x.length<=600),path+'.profile');
           optional(n,'socialDelta',v=>allowedKeys(v,socialKeys,x=>num(x,-15,15)),path+'.socialDelta');
+          optional(n,'romanceEvidence',v=>str(v)&&v.trim().length>=8&&v.length<=600,path+'.romanceEvidence');
           optional(n,'combatProfile',combatValid,path+'.combatProfile');
           optional(n,'training',v=>obj(v)&&str(v.discipline)&&v.discipline.length<=120&&num(v.xp,0,100),path+'.training');
         }
@@ -2877,7 +2878,13 @@
 
       const SOCIAL_AXES=['trust','respect','affection','rivalry','suspicion'];
       const COMBAT_AXES=['power','speed','technique','defense','perception'];
-      function applyNpcProfile(npc,update,day,turn,events){
+function affectionAfter(before, proposed, evidence, prose) {
+  // Legacy values remain intact; new gains above 80 require current narrative evidence.
+  if(proposed<=before || proposed<=80)return proposed;
+  return typeof evidence==='string' && evidence.trim().length>=8 && evidence.length<=600 &&
+    typeof prose==='string' && prose.includes(evidence.trim()) ? proposed : Math.max(before,80);
+}
+      function applyNpcProfile(npc,update,day,turn,events,proseText=''){
         const old=npc.intelligence||{},next=deepClone(old);
         const clean=v=>typeof v==='string'?v.trim().slice(0,600):'';
         const incoming=update.profile||{};
@@ -2890,7 +2897,8 @@
           for(const k of SOCIAL_AXES){
             const delta=update.socialDelta[k];if(!Number.isSafeInteger(delta)||delta===0)continue;
             const before=Number.isSafeInteger(next.social[k])?next.social[k]:0;
-            const after=clamp(before+clamp(delta,-15,15),-100,100);
+            const proposed=clamp(before+clamp(delta,-15,15),-100,100);
+            const after=k==='affection'?affectionAfter(before,proposed,update.romanceEvidence,proseText):proposed;
             if(after!==before){next.social[k]=after;events.socialChanges.push({id:npc.id,axis:k,from:before,to:after});}
           }
         }
@@ -3012,7 +3020,7 @@
           events.routines.push({npcId:id,id:update.id,kind:'scheduled',activity:update.kind,startDay:day+1,endDay:day+update.days});
         }
       }
-      function applyNpcTies(npcMap,patch,sceneIds,aliasMap,touch,turn,events){
+      function applyNpcTies(npcMap,patch,sceneIds,aliasMap,touch,turn,events,proseText=''){
         const resolve=id=>aliasMap[slugify(id)]||slugify(id);
         const updates=new Map((patch.npcs||[]).map(n=>[resolve(n.id),n]));
         const seen=new Set();
@@ -3034,7 +3042,8 @@
           const delta={};
           for(const axis of SOCIAL_AXES){
             if(!Number.isSafeInteger(tie.delta[axis]))continue;
-            const prior=link.dimensions[axis]||0,next=clamp(prior+clamp(tie.delta[axis],-15,15),-100,100);
+            const prior=link.dimensions[axis]||0,proposed=clamp(prior+clamp(tie.delta[axis],-15,15),-100,100);
+            const next=axis==='affection'?affectionAfter(prior,proposed,tie.romanceEvidence,proseText):proposed;
             link.dimensions[axis]=next;if(next!==prior)delta[axis]=next-prior;
           }
           if(tie.label)link.label=tie.label;
@@ -3454,7 +3463,7 @@
                   });
                 }
               }
-              applyNpcProfile(matched,incNpc,nextState.time.day,turnNumber,events);
+              applyNpcProfile(matched,incNpc,nextState.time.day,turnNumber,events,proseText);
               const ageAnchor=ChronicleTraining.nextAgeAnchor(matched.ageAnchor,incNpc.ageAnchor,nextState.time.day,proseText,playerInput);
               if(ageAnchor)matched.ageAnchor=ageAnchor;
               npcMap.set(matched.id, matched);
@@ -3477,7 +3486,7 @@
                   : []
               };
               if (newNpc.status === 'dead') newNpc.health = 0;
-              applyNpcProfile(newNpc,incNpc,nextState.time.day,turnNumber,events);
+              applyNpcProfile(newNpc,incNpc,nextState.time.day,turnNumber,events,proseText);
               const ageAnchor=ChronicleTraining.nextAgeAnchor(undefined,incNpc.ageAnchor,nextState.time.day,proseText,playerInput);
               if(ageAnchor)newNpc.ageAnchor=ageAnchor;
               touchedNpcsBefore[newId] = null;
@@ -3534,7 +3543,7 @@
         };
         applyKnowledge(npcMap,existingNpcs,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events,continuityPolicy(campaignState));
         if(strict)advanceNpcRoutines(npcMap,existingNpcs,patch,campaignState,nextState,idAliasMap,touchNpc,events,turnNumber);
-        applyNpcTies(npcMap,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events);
+        applyNpcTies(npcMap,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events,proseText);
         for (const id of upsertedNpcs) {
           const before=touchedNpcsBefore[id], after=npcMap.get(id);
           const oldRelation=before?.relation || 'Unknown';
@@ -3747,7 +3756,7 @@
               inParty: Boolean(n.inParty),
               memories: n.memory ? [{ turn: 1, text: String(n.memory).trim() }] : []
             });
-            applyNpcProfile(npcs[npcs.length-1],n,state.time.day,1,{socialChanges:[],npcTraining:[]});
+            applyNpcProfile(npcs[npcs.length-1],n,state.time.day,1,{socialChanges:[],npcTraining:[]},proseText);
             const ageAnchor=ChronicleTraining.nextAgeAnchor(undefined,n.ageAnchor,state.time.day,proseText);
             if(ageAnchor)npcs[npcs.length-1].ageAnchor=ageAnchor;
           }
@@ -4615,6 +4624,7 @@
           '- For scheduled world clocks, optionally set dueDay to the absolute campaign day. When a clock is due, narrate plausible consequences and update status only when actually resolved. Do not force the protagonist to participate.',
           '- NPCs have independent motives and initiative in the current story. Only narrate off-screen developments when they have an established, relevant consequence. No mandatory simulation of daily activity or training. Quiet moments need not trigger drama.',
           '- Optional NPC fields: profile {personality,ambition,fear,location,activity}; socialDelta {trust,respect,affection,rivalry,suspicion} signed integers -15 to +15 only for earned changes; training {discipline,xp} 0-100 only after actual practice. Preserve established personality and never treat silence as consent or affection.',
+          "- RELATIONSHIPS: Trust is reliability; respect is admiration; affection is personal fondness, emotional warmth, friendship and attachment, NOT solely romance. Evaluate each axis independently after meaningful scenes, including peaceful dialogue with zero XP. Genuine personal interest, shared warmth, emotional disclosure or repair of old hurt may earn small affection deltas (+1 to +3); stronger earned milestones may earn more within the existing +/-15 bound. Do not award points for routine repetition, gifts alone, compliance or silence. Negative affection may recover naturally. Platonic affection is capped at 80; 81–100 is reserved for established, freely reciprocal adult romantic relationships. Romantic interest can develop below 80, but 80 never automatically causes romance. For any proposed affection gain above 80, include romanceEvidence (an exact contiguous 8–600 character excerpt of the chapter explicitly evidencing the established reciprocal adult romantic relationship) on that NPC update or directed npcTie. No evidence = no gain beyond 80. No guaranteed attraction or reciprocal feelings. Preserve personality and player agency.",
           '- Optional combatProfile {power,speed,technique,defense,perception}, all integers 1-1000 on a consistent campaign-local scale, initially calibrated from established lore. Set pc.combatProfile and encountered combatants when missing; never re-rate opponents to match the player. Existing ratings persist. Use the full scale for meaningful differences.',
           strict?'- Optional npcRoutines only in explicitly enabled strict simulation; respect established routines.':'- Lightweight mode: npcRoutines must be []. Do not simulate off-screen training or rest, invent exact coordinates, or track uninvolved characters. NPCs have agency in the story: they may initiate conversations, refuse, propose plans, leave or return when plausible. No micromanagement.',
           '- Optional npcTies [{fromId,toId,source,label,delta,reason}] are directed NPC-to-NPC relationship changes. delta uses the same five social axes, -15 to +15. source=scene for both present or offscreen only when both have explicit matching location and activity updates. No automatic reciprocal feelings or knowledge sharing.',
@@ -4893,6 +4903,7 @@
            '- Cinematic Staging: Use concrete sensory details when useful. A natural scene ending can be peaceful, complete or quiet; no compulsory hook, confrontation, or new question.',
           '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
+          "- RELATIONSHIPS: Trust is reliability; respect is admiration; affection is personal fondness, emotional warmth, friendship and attachment, NOT solely romance. Evaluate each axis independently after meaningful scenes, including peaceful dialogue with zero XP. Genuine personal interest, shared warmth, emotional disclosure or repair of old hurt may earn small affection deltas (+1 to +3); stronger earned milestones may earn more within the existing +/-15 bound. Do not award points for routine repetition, gifts alone, compliance or silence. Negative affection may recover naturally. Platonic affection is capped at 80; 81–100 is reserved for established, freely reciprocal adult romantic relationships. Romantic interest can develop below 80, but 80 never automatically causes romance. For any proposed affection gain above 80, include romanceEvidence (an exact contiguous 8–600 character excerpt of the chapter explicitly evidencing the established reciprocal adult romantic relationship) on that NPC update or directed npcTie. No evidence = no gain beyond 80. No guaranteed attraction or reciprocal feelings. Preserve personality and player agency.",
           'OPENING OUTPUT PROTOCOL:',
           '(a) Write the opening chapter as plain prose with blank-line paragraphs. No headings, no bullet points, no option lists, never "What do you do?". Openings NEVER force conflict.',
           '(b) Follow with a line containing exactly <<<STATE>>> and ONE JSON object defining the full starting state:',
@@ -7232,11 +7243,11 @@
         const extractMessages = [
           {
             role: 'system',
-            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. No currency provenance requirements. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. Optional profile is an object containing ONLY nonempty string personality, ambition, fear, location, activity (each at most 600 characters). Do not include null, extra keys, numeric values or nested objects in profile; omit unknown values. Omit optional NPC annotations unless supported by the chapter. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
+            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. No currency provenance requirements. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. - RELATIONSHIPS: Trust is reliability; respect is admiration; affection is personal fondness, emotional warmth, friendship and attachment, NOT solely romance. Evaluate each axis independently after meaningful scenes, including peaceful dialogue with zero XP. Genuine personal interest, shared warmth, emotional disclosure or repair of old hurt may earn small affection deltas (+1 to +3); stronger earned milestones may earn more within the existing +/-15 bound. Do not award points for routine repetition, gifts alone, compliance or silence. Negative affection may recover naturally. Platonic affection is capped at 80; 81–100 is reserved for established, freely reciprocal adult romantic relationships. Romantic interest can develop below 80, but 80 never automatically causes romance. For any proposed affection gain above 80, include romanceEvidence (an exact contiguous 8–600 character excerpt of the chapter explicitly evidencing the established reciprocal adult romantic relationship) on that NPC update or directed npcTie. No evidence = no gain beyond 80. No guaranteed attraction or reciprocal feelings. Preserve personality and player agency. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. Optional profile is an object containing ONLY nonempty string personality, ambition, fear, location, activity (each at most 600 characters). Do not include null, extra keys, numeric values or nested objects in profile; omit unknown values. Omit optional NPC annotations unless supported by the chapter. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
-            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc, quests:(App.campaign.state.quests||[]).filter(q=>q.status==='active') })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nReturn the state delta as a single JSON object now. Include time (day, timeOfDay, location; retain unchanged values), pc (only changed fields), npcs (only evidenced updates), present (actual end-of-scene IDs), and chronicle. A proposal or quoted price is NOT a payment or agreement. Do not write or revise the chapter.`
+            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc, quests:(App.campaign.state.quests||[]).filter(q=>q.status==='active') })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty, social:n.intelligence?.social, relation:n.relation })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nReturn the state delta as a single JSON object now. Include time (day, timeOfDay, location; retain unchanged values), pc (only changed fields), npcs (only evidenced updates), present (actual end-of-scene IDs), and chronicle. A proposal or quoted price is NOT a payment or agreement. Do not write or revise the chapter.`
           }
         ];
         const extractedRaw = await streamConfiguredAI({ messages: extractMessages, signal: null, onToken: null, chapterResponse:'state-only' });
