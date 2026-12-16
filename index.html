@@ -4392,6 +4392,7 @@
           proseVoicePrompt(campaignState),
           characterVoicePrompt(campaignState),
           '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
+          '- ACTION ORDER: Resolve the player’s words and actions in the order given, exactly once. NPCs cannot answer a line before it is spoken. If the player concludes a discussion or gives a compound routine instruction, execute its feasible routine sequence to the intended endpoint unless a concrete consequential interruption requires their decision. Do not repeat objections already addressed without new evidence. Independent NPC agency includes agreement, gratitude, humor, silence and changing opinions, not mandatory resistance.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext. The world must feel like its anime: character-driven interactions, genuine humor and tension, distinctive mannerisms, setting-specific vocabulary and power logic. Do not turn everyone into solemn philosophers, exposition machines, or worshipful spectators. Let characters interrupt, joke, disagree, act on their own motives, and keep the player’s exact intended words. Never force canon outcomes or take over protagonist decisions.',
@@ -4695,6 +4696,7 @@
           proseVoicePrompt(form),
           characterVoicePrompt(form),
           '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
+          '- ACTION ORDER: Resolve the player’s words and actions in the order given, exactly once. NPCs cannot answer a line before it is spoken. If the player concludes a discussion or gives a compound routine instruction, execute its feasible routine sequence to the intended endpoint unless a concrete consequential interruption requires their decision. Do not repeat objections already addressed without new evidence. Independent NPC agency includes agreement, gratitude, humor, silence and changing opinions, not mandatory resistance.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext. The world must feel like its anime: character-driven interactions, genuine humor and tension, distinctive mannerisms, setting-specific vocabulary and power logic. Do not turn everyone into solemn philosophers, exposition machines, or worshipful spectators. Let characters interrupt, joke, disagree, act on their own motives, and keep the player’s exact intended words. Never force canon outcomes or take over protagonist decisions.',
@@ -5349,28 +5351,29 @@
     /* =========================================================================
        MULTI-PROVIDER STREAMING AI CLIENTS (Gemini Free Tier, OpenRouter, OpenAI)
        ========================================================================= */
+    // DEV33: provider-native output policy. Never impose an arbitrary application cap.
     function chapterRequestConfig(endpoint,model,messages,chapterResponse){
       if(!chapterResponse)return {messages,options:{}};
       let host='';try{host=new URL(endpoint).hostname.toLowerCase();}catch(_){}
-      const official=host==='api.deepseek.com';
-      const routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
-      const structured=official||routed;
-      const deepseekModel=/deepseek/i.test(model);
-      if(chapterResponse==='state-only'){
-        const contract='FINAL OUTPUT CONTRACT: Output a single complete JSON state delta object only. No prose, no chapter envelope, no markdown, no marker. Keep all evidenced changes. Include required time, pc, npcs, present, chronicle fields.';
-        return {messages:messages.map((m,i)=>i===0||i===messages.length-1?{...m,content:m.content+'\n\n'+contract}:m),options:{max_tokens:8192,temperature:0.2,...(structured||host==='api.openai.com'?{response_format:{type:'json_object'}}:{})}};
-      }
-      const contract='FINAL OUTPUT CONTRACT (overrides all earlier output-format examples): Return a single JSON object with exactly two top-level fields: "state" (the complete state delta object with all mandatory RPG fields) and "prose" (the full chapter as a JSON string). Put state first and prose second. Plan the chapter and its state together; never invent an event for the state or omit a narrated change. JSON only, no Markdown fence, no <<<STATE>>> delimiter, no text outside the object. Keep the chapter at the requested length. Use escaped newlines and quotes in the prose string. Example: {"state":{"time":{"day":1,"timeOfDay":"Morning","location":"Existing location"},"pc":{"hpChange":0,"staminaChange":0,"energyChange":0,"moneyChange":0},"npcs":[],"present":[],"chronicle":"Example only; use actual scene facts."},"prose":"The chapter goes here."}';
-      const next=messages.map((m,i)=>{
-        if(i===0&&m.role==='system')return {...m,content:m.content+'\n\n'+contract};
+      const official=host==='api.deepseek.com',routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
+      const structured=official||routed||host==='api.openai.com';
+      const stateOnly=chapterResponse==='state-only';
+      const contract=stateOnly
+        ?'OUTPUT CONTRACT: Return one complete JSON state delta object only. No prose, no envelope, no markdown. Include required time, pc, npcs, present, chronicle fields. Include only evidenced changes, omit unchanged optional fields. Do not invent missing events.'
+        :'OUTPUT CONTRACT: Return one complete JSON object with exactly two top-level fields: "state" (complete mandatory RPG state delta object) and "prose" (complete chapter as a JSON string). Put state first and prose second. Plan the state and prose together. Include all material changes; omit unchanged optional fields. No markdown, no separator, no text outside JSON. Preserve the exact player dialogue and all requested routine activities through the intended stopping point; compress uneventful transitions instead of interrupting the player. Keep prose proportionate to the scene, and do not repeat the input or recount prior chapters. Finish the JSON object.';
+      const cleanSystem=content=>content
+        .replace(/TURN OUTPUT PROTOCOL \(follow with 100% precision\):\nReply in exactly two parts:\n\(a\) The chapter as plain prose\.[^\n]*\n\(b\) A line containing exactly <<<STATE>>> followed by ONE valid JSON object describing ONLY what changed this turn:/,'STATE DELTA FIELD REFERENCE (not the response format):')
+        .replace(/OPENING OUTPUT PROTOCOL:\n\(a\) Write the opening chapter as plain prose[^\n]*\n\(b\) Follow with a line containing exactly <<<STATE>>> and ONE JSON object defining the full starting state:/,'STARTING STATE FIELD REFERENCE (not the response format):');
+      const result=messages.map((m,i)=>{
+        if(i===0&&m.role==='system')return {...m,content:cleanSystem(m.content)+'\n\n'+contract};
         if(i===messages.length-1&&m.role==='user')return {...m,content:m.content.replace(/\[PROTOCOL REMINDER:[^\]]*\]$/,'').trimEnd()+'\n\n'+contract};
         return m;
       });
-      return {messages:next,options:structured?{response_format:{type:'json_object'},max_tokens:8192}:deepseekModel?{max_tokens:8192}:{}};
+      return {messages:result,options:{...(structured?{response_format:{type:'json_object'}}:{}),...(stateOnly?{temperature:0.2}:{})}};
     }
     async function streamOpenAICompatible({ endpoint, apiKey, model, extraHeaders, messages, signal, onToken, chapterResponse=false }) {
       const config=chapterRequestConfig(endpoint,model,messages,chapterResponse);
-      if(chapterResponse)App.lastChapterFinish=null;
+      if(chapterResponse){App.lastChapterFinish=null;App.lastProviderReceipt=null;}
       const res = await fetch(endpoint, {
         method:'POST',
         headers:Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+apiKey},extraHeaders||{}),
@@ -5382,12 +5385,13 @@
         throw Error(msg);
       }
       const reader=res.body.getReader(),decoder=new TextDecoder('utf-8');
-      let buffer='',fullText='',finish=null,streamError=null;
+      let buffer='',fullText='',finish=null,streamError=null,usage=null;
       const consume=line=>{
         const trimmed=line.trim();if(!trimmed.startsWith('data:'))return;
         const payload=trimmed.slice(5).trim();if(!payload||payload==='[DONE]')return;
         let parsed;try{parsed=JSON.parse(payload);}catch(_){return;}
         if(parsed.error){streamError=String(parsed.error.message||'Provider stream error');return;}
+        if(parsed.usage&&typeof parsed.usage==='object')usage=parsed.usage;
         const choice=parsed.choices?.[0];if(choice?.finish_reason)finish=choice.finish_reason;
         const delta=choice?.delta?.content;
         if(typeof delta==='string'&&delta){fullText+=delta;if(onToken)onToken(fullText);}
@@ -5399,8 +5403,8 @@
         const lines=buffer.split('\n');buffer=lines.pop()||'';for(const line of lines)consume(line);
       }
       buffer+=decoder.decode();if(buffer.trim())for(const line of buffer.split('\n'))consume(line);
-      if(chapterResponse)App.lastChapterFinish=streamError?'provider_error':finish;
-      if(streamError&&!fullText.trim())throw Error(streamError);
+      if(chapterResponse){App.lastChapterFinish=streamError?'provider_error':finish;App.lastProviderReceipt={model,finish:App.lastChapterFinish,requestId:res.headers?.get('x-request-id')||null,provider:res.headers?.get('x-ou-provider')||null,usage:usage?{prompt_tokens:usage.prompt_tokens??null,completion_tokens:usage.completion_tokens??null,reasoning_tokens:usage.completion_tokens_details?.reasoning_tokens??null,cost:usage.cost??null}:null};}
+      if(streamError&&!fullText.trim()){const err=Error('Provider interrupted generation');err.partialResponse=fullText;throw err;}
       return fullText;
     }
 
@@ -5439,7 +5443,7 @@
         }));
 
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`;
-      const genConfig = { maxOutputTokens: 8192 };
+      const genConfig = {}; // Provider/model output policy; no Chronicle-imposed cap.
       if (!/^gemini-(3\.8|4)/i.test(modelId)) {
         genConfig.temperature = 0.85;
       }
