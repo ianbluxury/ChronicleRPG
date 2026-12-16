@@ -2516,6 +2516,39 @@
         return [...picks].sort((a,b)=>a-b).map(i=>({...list[i],text:list[i].pinned&&/^Permanent continuity correction:/i.test(list[i].text||'')?list[i].text:memoryExcerpt(list[i].text,terms,420)}));
       }
 
+      // Retrieve historical evidence, not newly invented world facts. Prefer
+      // participant-linked milestones and rare scene terms over generic recency.
+      function lightweightRecall(turns,input,location,actors,limit=8){
+        const list=Array.isArray(turns)?turns:[],older=list.slice(0,Math.max(0,list.length-6));
+        const names=actors.flatMap(n=>[n.name,...(n.aliases||[])]).filter(Boolean),ids=new Set(actors.map(n=>n.id));
+        const recent=list.slice(-3).map(t=>[t.playerInput,t.statePatch?.chronicle,t.prose].join(' ')).join(' ');
+        const direct=memoryTokens(input),context=memoryTokens([location,...names].join(' ')),docs=older.map(t=>new Set(memoryTokensForDocument([t.playerInput,t.statePatch?.chronicle,t.prose].join(' '))));
+        const frequencies=new Map();for(const tokens of docs)for(const w of tokens)frequencies.set(w,(frequencies.get(w)||0)+1);
+        const rare=memoryTokens(recent).filter(w=>frequencies.has(w)&&!direct.includes(w)&&!context.includes(w)).sort((a,b)=>frequencies.get(a)-frequencies.get(b)).slice(0,12);
+        const milestones=new Set(actors.flatMap(n=>(n.memories||[]).filter(m=>m.pinned).map(m=>m.turn)));
+        const terms=[...new Set([...direct,...rare,...context])];
+        const ranked=older.map((t,i)=>{
+          const tokens=docs[i],linked=(t.statePatch?.present||[]).some(id=>ids.has(id))||(t.statePatch?.npcs||[]).some(n=>ids.has(n.id));
+          const exact=direct.reduce((v,w)=>v+(tokens.has(w)?5:0),0);
+          const topical=rare.reduce((v,w)=>v+(tokens.has(w)?Math.min(5,1+Math.log2((older.length+1)/(frequencies.get(w)+1))):0),0);
+          const contextual=memoryRank([t.statePatch?.time?.location,t.prose].join(' '),context);
+          const score=exact+topical+Math.min(8,contextual)+(linked?3:0)+(milestones.has(t.turnNumber)?12:0);
+          return {t,score,linked,milestone:milestones.has(t.turnNumber)};
+        }).filter(x=>Number.isSafeInteger(x.t.turnNumber)&&x.score>0).sort((a,b)=>b.score-a.score||b.t.turnNumber-a.t.turnNumber);
+        const chosen=new Map();
+        // Reserve two slots for durable milestones, then rank the rest.
+        for(const x of ranked.filter(x=>x.milestone).slice(0,2))chosen.set(x.t.turnNumber,x);
+        for(const x of ranked){if(chosen.size>=limit)break;chosen.set(x.t.turnNumber,x);}
+        return [...chosen.values()].map(({t,score})=>({turn:t.turnNumber,id:t.id,score,location:t.statePatch?.time?.location||'',summary:memoryExcerpt(t.statePatch?.chronicle||'',terms,240),excerpt:memoryExcerpt(t.prose||t.statePatch?.chronicle||t.playerInput,terms,900)}));
+      }
+      function lightweightMemories(n,query){
+        const list=n.memories||[],picked=new Map(selectNpcMemories(list,Boolean(n.memorySummary),query).map(m=>[m.turn+'::'+m.text,m]));
+        // Keep the most relevant core memories in their original wording.
+        const terms=memoryTokens(query),pins=list.filter(m=>m.pinned&&typeof m.text==='string').sort((a,b)=>memoryRank(b.text,terms)-memoryRank(a.text,terms)||(b.turn||0)-(a.turn||0));
+        let budget=8000;
+        for(const m of pins){if(/^Permanent continuity correction:/i.test(m.text)||m.text.length<=budget){for(const [k,v] of picked)if(v.turn===m.turn&&v.pinned&&v.text===memoryExcerpt(m.text,terms,420))picked.delete(k);picked.set(m.turn+'::'+m.text,{...m});budget-=m.text.length;}}
+        return [...picked.values()].sort((a,b)=>(a.turn||0)-(b.turn||0));
+      }
       function archiveSearch(turns,npcs,query,limit=60){
         const terms=memoryTokens(query);if(!terms.length)return [];
         const result=recallEpisodes(turns,query,'',[],limit,0).map(t=>({kind:'chapter',turn:t.turn,id:t.id,score:t.score,text:t.excerpt,detail:t.location}));
@@ -3463,9 +3496,10 @@
         const cfg=continuityConfig(current);
         if(mode==='keep')return current==null?cfg:current;
         if(mode==='advanced')return continuityConfig(advanced);
+        if(mode==='strict-review')return continuityConfig({...cfg,enabled:true,epistemicAudit:true,independentVerification:true});
         if(mode!=='memory')throw Error('Unknown continuity mode');
-        if(cfg.beliefEvolution||cfg.informationPropagation)throw Error('Existing optional simulation is enabled. Keep current settings or explicitly change Advanced configuration.');
-        return continuityConfig({...cfg,enabled:true,epistemicAudit:true,independentVerification:true});
+        if(cfg.beliefEvolution||cfg.informationPropagation||cfg.facts.some(f=>f.denialPatterns?.length||f.affirmationPatterns?.length))throw Error('Existing optional simulation or advanced fact patterns require explicit Advanced configuration.');
+        return continuityConfig({enabled:false,facts:cfg.facts});
       }
       function continuityText(v){return String(v||'').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();}
       function continuityContains(a,b){return continuityText(a).includes(continuityText(b));}
@@ -3974,11 +4008,31 @@
         }
         throw Error('Verification: No approved draft.');
       }
+      // Only literal owner-registered denials with explicit adjacent attribution
+      // are repair triggers. Ambiguous speakers and ordinary prose are not gated.
+      function lightweightConflicts(state,npcs,prose){
+        const cfg=continuityPolicy(state);
+        if(cfg.enabled||!cfg.facts.length)return [];
+        const cast=[{id:'pc',name:state.pc?.name},...npcs].filter(n=>n.name);
+        const esc=s=>String(s).replace(/[.*+?^$\u007b\u007d()|[\]\\]/g,'\\$&');
+        const conflicts=[];
+        for(const q of continuityQuotes(prose)){
+          const before=prose.slice(Math.max(0,q.index-160),q.index),after=prose.slice(q.index+q.text.length+2,q.index+q.text.length+162);
+          const speakers=cast.filter(n=>{const name=esc(n.name),verb='(?:said|says|asked|asks|replied|replies|answered|answers|declared|declares|muttered|mutters|whispered|whispers|added|adds)';return new RegExp('\\b'+name+'\\s+'+verb+'\\s*[:,]?\\s*$','i').test(before)||new RegExp('^\\s*[,—-]?\\s*(?:'+name+'\\s+'+verb+'|'+verb+'\\s+'+name+')\\b','i').test(after);});
+          if(speakers.length!==1)continue;
+          const actor=speakers[0];
+          for(const f of cfg.facts)if(continuityKnown(f,actor.id,npcs,state)&&(f.knownDenials||[]).some(phrase=>continuityContains(q.text,phrase)))conflicts.push({actorId:actor.id,factId:f.id,quote:q.text,fact:f.text});
+        }
+        return conflicts;
+      }
       function continuityPrompt(state,npcs){
         const cfg=continuityPolicy(state);
         const permanent=npcs.flatMap(n=>(n.memories||[]).filter(m=>m.pinned&&/^Permanent continuity correction:/i.test(m.text||'')).map(m=>({npcId:n.id,text:m.text})));
         const lines=permanent.length?['=== PINNED PERMANENT CORRECTIONS (UNABRIDGED) ===',JSON.stringify(permanent)]:[];
-        if(!cfg.enabled)return lines;
+        if(!cfg.enabled){
+          const ids=['pc',...(state.present||[])],facts=epistemicFacts(cfg,npcs);
+          return [...lines,'=== MEMORY CONTINUITY (NORMAL NARRATION) ===','Preserve previous discoveries, promises, relationships, injuries, identities and knowledge. Recall what each character personally experienced. Do not replay a revelation as new, contradict an earlier admission, or treat a returning character as a stranger. Historical excerpts are narrator reference, never universal NPC knowledge. If past accounts conflict, prioritize the established witnessed event and current authoritative state; do not invent an explanation or rewrite history. Pin genuinely durable NPC memories using the ordinary pinMemory field. No extra scene or audit metadata is required.',JSON.stringify(ids.map(id=>({id,establishedFacts:facts.filter(f=>continuityKnown(f,id,npcs,state)).map(f=>({id:f.id,text:f.text,knownDenials:f.knownDenials||[]}))})))];
+        }
         const actors=['pc',...(state.present||[])];
         const facts=cfg.epistemicAudit?epistemicFacts(cfg,npcs):cfg.facts;
         const views=actors.map(id=>({id,facts:facts.filter(f=>continuityKnown(f,id,npcs,state)).map(f=>({id:f.id,text:f.text})),...(cfg.beliefEvolution?{beliefs:beliefViews(state,id)}:{})}));
@@ -4128,13 +4182,13 @@
           inParty: n.inParty,
           intelligence: npcIntelligenceContext(n,[playerInput,locationText].join(' ')),
           longTermSummary: n.memorySummary || '',
-          memories: selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' '))
+          memories: strict?selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' ')):lightweightMemories(n,[playerInput,locationText,...recentTurns.slice(-2).map(t=>t.statePatch?.chronicle||'')].join(' '))
         }));
 
         const allowedTurns=new Set(scopedTurns.map(t=>t.turnNumber));
         const chronicleLines = (campaignState.chronicle || []).filter(c=>!strict||allowedTurns.has(c.turn)).slice(-32).map(c => `[Day ${c.day || 1} · T${c.turn}] ${c.text}`).join('\n');
-        const recalledEpisodes = recallEpisodes(scopedTurns, playerInput, locationText,
-          relevantNpcs.filter(n => n.inParty || (campaignState.present || []).includes(n.id) || mentionedIds.has(n.id)).map(n=>n.name));
+        const recallActors=relevantNpcs.filter(n=>n.inParty||(campaignState.present||[]).includes(n.id)||mentionedIds.has(n.id));
+        const recalledEpisodes = strict?recallEpisodes(scopedTurns,playerInput,locationText,recallActors.map(n=>n.name)):lightweightRecall(scopedTurns,playerInput,locationText,recallActors);
         const historicalContext = recalledEpisodes.slice().sort((a,b)=>a.turn-b.turn).map(e =>
           JSON.stringify({turn:e.turn,location:e.location,summary:e.summary,excerpt:e.excerpt}));
 
@@ -4407,6 +4461,9 @@
         selectNpcMemories,
         continuityConfig,
         memoryContinuityConfig,
+        lightweightRecall,
+        lightweightMemories,
+        lightweightConflicts,
         buildVerificationMessages,
         beliefViews,
         applyBeliefEvents,
@@ -6375,11 +6432,12 @@
           <div class="field-group">
             <label class="field-label" for="setContinuityMode">Memory continuity</label>
             <select class="select-input" id="setContinuityMode">
-              <option value="keep" selected>Keep current (${App.campaign.state.continuity?.independentVerification?'enhanced':App.campaign.state.continuity?.enabled?'strict':'standard'})</option>
-              <option value="memory">Enhanced memory continuity</option>
+              <option value="keep" selected>Keep current (${App.campaign.state.continuity?.independentVerification?'strict review':App.campaign.state.continuity?.enabled?'strict':'lightweight'})</option>
+              <option value="memory">Lightweight memory (recommended)</option>
+              <option value="strict-review">Strict independent review (experimental)</option>
               <option value="advanced">Advanced configuration</option>
             </select>
-            <div class="field-hint">Enhanced mode checks established knowledge and contradictions before saving. One extra AI review per valid chapter, with at most one repair. No extra world simulation. Test on a campaign copy first.</div>
+            <div class="field-hint">Lightweight memory is active in normal play: improved historical recall, core memories and narrow registered-fact checks, no routine extra AI request. Strict review is experimental and requires detailed evidence.</div>
             <details style="margin-top:8px;"><summary>Advanced: registered facts and optional systems</summary>
               <textarea class="text-area" id="setContinuity" style="min-height:100px;">${escapeHtml(JSON.stringify(App.campaign.state.continuity||{enabled:false,facts:[]},null,2))}</textarea>
               <div class="field-hint">Choose Advanced configuration above to apply JSON changes. Preserve registered facts and audiences. Optional systems are never silently disabled. Matching backend required.</div>
@@ -6639,7 +6697,7 @@
       App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw};
       openModal('Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">Edit the conflicting passage and corresponding state evidence, or close to retry the original move. '+(App.campaign.state.continuity?.independentVerification?'Saving this edit requires a new independent AI review.':'Saving this edit makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>');
     }
-    async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false) {
+    async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false,lightRepair=false) {
       App.isSaving = true;
       updateInputState();
       let parsed = RPGEngine.parseStateResponse(rawReply),verified=null;
@@ -6688,6 +6746,14 @@
         updateInputState();
         showToast('Turn not saved: ' + (parsed.error || 'invalid state') + '. Retry your move.', 'error');
         return false;
+      }
+      const conflicts=RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose);
+      if(conflicts.length){
+        const campaign=App.campaign,token=JSON.stringify([campaign.id,campaign.state,App.npcs]);
+        if(!lightRepair&&App.settings.aiProvider!=='bridge'){
+          try{const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit contradictions of established character knowledge. Preserve the player move and unaffected prose and state. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
+        }
+        App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();showToast('Chapter not saved: established memory conflict. Retry your move.','error');return false;
       }
       const nextTurnNumber = (App.campaign.state.turnCount || App.turns.length) + 1;
       const turnId = `${App.campaign.id}-t${nextTurnNumber}-${Date.now()}`;
