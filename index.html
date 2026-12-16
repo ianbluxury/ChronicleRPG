@@ -5280,13 +5280,14 @@
       const official=host==='api.deepseek.com';
       const routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
       const structured=official||routed;
+      const deepseekModel=/deepseek/i.test(model);
       const contract='FINAL OUTPUT CONTRACT (overrides all earlier output-format examples): Return a single JSON object with exactly two top-level fields: "state" (the complete state delta object with all mandatory RPG fields) and "prose" (the full chapter as a JSON string). Put state first and prose second. Plan the chapter and its state together; never invent an event for the state or omit a narrated change. JSON only, no Markdown fence, no <<<STATE>>> delimiter, no text outside the object. Keep the chapter at the requested length. Use escaped newlines and quotes in the prose string. Example: {"state":{"time":{"day":1,"timeOfDay":"Morning","location":"Existing location"},"pc":{"hpChange":0,"staminaChange":0,"energyChange":0,"moneyChange":0},"npcs":[],"present":[],"chronicle":"Example only; use actual scene facts."},"prose":"The chapter goes here."}';
       const next=messages.map((m,i)=>{
         if(i===0&&m.role==='system')return {...m,content:m.content+'\n\n'+contract};
         if(i===messages.length-1&&m.role==='user')return {...m,content:m.content.replace(/\[PROTOCOL REMINDER:[^\]]*\]$/,'').trimEnd()+'\n\n'+contract};
         return m;
       });
-      return {messages:next,options:structured?{response_format:{type:'json_object'},max_tokens:8192}:{}};
+      return {messages:next,options:structured?{response_format:{type:'json_object'},max_tokens:8192}:deepseekModel?{max_tokens:8192}:{}};
     }
     async function streamOpenAICompatible({ endpoint, apiKey, model, extraHeaders, messages, signal, onToken, chapterResponse=false }) {
       const config=chapterRequestConfig(endpoint,model,messages,chapterResponse);
@@ -6936,6 +6937,7 @@
       hideHomeScreen();
       renderAll();
       $('storyFeed').scrollTop = $('storyFeed').scrollHeight;
+      if(App.settings.aiProvider!=='bridge'&&readChapterDraft())await resumeSavedChapter();
     }
 
     function stripStreamingStateMarker(fullText) {
@@ -6957,15 +6959,17 @@
         const extractMessages = [
           {
             role: 'system',
-            content: 'You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY <<<STATE>>> followed by ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
+            content: 'You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
-            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nOutput <<<STATE>>> and the JSON object now:`
+            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nReturn the state delta as a single JSON object now. Include time (day, timeOfDay, location; retain unchanged values), pc (only changed fields), npcs (only evidenced updates), present (actual end-of-scene IDs), and chronicle. A proposal or quoted price is NOT a payment or agreement. Do not write or revise the chapter.`
           }
         ];
         const extractedRaw = await streamConfiguredAI({ messages: extractMessages, signal: null, onToken: null });
-        const reparsed = RPGEngine.parseStateResponse('x\n<<<STATE>>>\n' + extractedRaw.replace(/<<<\s*STATE\s*>>>/ig, ''));
+        const clean=String(extractedRaw||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+        try{const obj=JSON.parse(clean);if(obj&&typeof obj==='object'&&!Array.isArray(obj))return obj.state||obj;}catch(_){}
+        const reparsed = RPGEngine.parseStateResponse('x\n<<<STATE>>>\n' + clean.replace(/<<<\s*STATE\s*>>>/ig, ''));
         return reparsed.ok ? reparsed.state : null;
       } catch (_) {
         return null;
@@ -6973,9 +6977,11 @@
     }
 
     function draftStorageKey(){return App.campaign?'chronicle_rpg_draft_v1:'+App.campaign.id+':'+App.campaign.state.turnCount:null;}
-    function storeChapterDraft(raw,mode,input,message='',metadataOnly=false){
+    function storeChapterDraft(raw,mode,input,message='',metadataOnly=false,extra={}){
       const key=draftStorageKey();if(!key)return false;
-      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,model:App.lastModelUsed||'',message,metadataOnly};
+      const prior=readChapterDraft();
+      const same=prior&&prior.mode===mode&&prior.input===input;
+      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,...extra};
       return safeStorageSet(key,JSON.stringify(d));
     }
     function readChapterDraft(){
@@ -6983,10 +6989,17 @@
         return d&&d.campaignId===App.campaign.id&&d.turn===App.campaign.state.turnCount&&typeof d.raw==='string'?d:null;
       }catch(_){return null;}
     }
-    function openSavedChapterImport(){
+    async function resumeSavedChapter(){
+      if(!App.campaign||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return false;
+      const d=readChapterDraft();if(!d)return false;
+      if(App.settings.aiProvider==='bridge'){openContinuityRepair(d.raw,d.mode,d.input,d.message||'Recovered chapter.',!!d.metadataOnly);return false;}
+      App.lastModelUsed=d.model;App.lastChapterFinish=d.finish||null;
+      return await finalizeRawReply(d.raw,d.mode,d.input,false,!!d.repairAttempted);
+    }
+    async function openSavedChapterImport(){
       if(!App.campaign||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
       const d=readChapterDraft();
-      if(d){App.lastModelUsed=d.model;openContinuityRepair(d.raw,d.mode,d.input,d.message||'Recovered chapter. Validate without another AI call.',!!d.metadataOnly);return;}
+      if(d){await resumeSavedChapter();return;}
       openModal('Recover existing chapter — no AI request',
         '<div class="field-hint">Paste the complete preserved chapter including its STATE JSON. Enter the original move, not a new action. This validates and saves the existing response without regenerating it.</div>'+
         '<div class="field-group"><label class="field-label">Original move type</label><select id="recoverMode" class="select-input"><option value="do">Do</option><option value="say">Say</option><option value="story">Story</option><option value="continue">Continue</option></select></div>'+
@@ -6996,6 +7009,13 @@
     }
     function openContinuityRepair(raw,mode,input,message,metadataOnly=false){
       const draftSaved=storeChapterDraft(raw,mode,input,message,metadataOnly);
+      if(App.settings.aiProvider!=='bridge'){
+        App.continuityDraft=null;
+        App.savingPreviewProse='';App.savingPreviewInput='';
+        renderStoryFeed();updateInputState();
+        setBanner('error',draftSaved?'Chapter preserved — automatic recovery could not safely validate this response. Your last committed chapter is unchanged.':'Chapter recovery could not safely validate this response; browser storage is unavailable.');
+        return;
+      }
       App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw,metadataOnly,message};
       openModal(metadataOnly?'Chapter preserved — state repair':'Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">'+(draftSaved?'Draft saved on this device. Reopen from the menu after refreshing.':'Browser storage unavailable: copy the entire draft before closing.')+'</div><div class="field-hint">Your generated chapter is retained. Correct its state and validate without regenerating the story. '+(App.campaign.state.continuity?.independentVerification?'Strict mode requires independent review.':'Manual validation makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>'+(metadataOnly&&App.settings.aiProvider!=='bridge'&&!App.campaign.state.continuity?.independentVerification?'<button class="action-pill-btn" id="repairChapterState">Repair state only (one AI request)</button>':'')+'<button class="action-pill-btn" id="discardChapterDraft">Discard uncommitted draft</button>');
     }
@@ -7021,7 +7041,24 @@
         }
       };
       parsed = validate(parsed);
-      if(independent){
+      // A generated chapter is not an instruction for the player to debug JSON.
+      // Use at most one metadata extraction for a draft, never regenerate its prose.
+      const savedDraft=readChapterDraft();
+      if(!parsed.ok&&!manualRepair&&App.settings.aiProvider!=='bridge'&&parsed.prose.trim()&&!/^\s*(?:```(?:json)?\s*)?\{/.test(parsed.prose)&&!['length','provider_error'].includes(savedDraft?.finish)&&!savedDraft?.repairAttempted){
+        const campaign=App.campaign, token=JSON.stringify([campaign.id,campaign.state,App.npcs]), originalModel=App.lastModelUsed;
+        // Persist the attempt before contacting a provider, including across reloads.
+        if(storeChapterDraft(rawReply,mode,playerInput,parsed.error,true,{repairAttempted:true})){
+          App.savingPreviewProse=parsed.prose;App.savingPreviewInput=playerInput;App.savingPreviewMode=mode;renderStoryFeed(true);
+          let recovered=null;
+          try{recovered=await autoExtractMissingState(parsed.prose,mode,playerInput,parsed.error,parsed.state);}finally{App.lastModelUsed=originalModel;}
+          if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs])){App.isSaving=false;updateInputState();return false;}
+          if(recovered){
+            const candidate=validate({ok:true,prose:parsed.prose,state:recovered,error:null});
+            if(candidate.ok){parsed=candidate;rawReply=parsed.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(parsed.state);storeChapterDraft(rawReply,mode,playerInput,'Automatically recovered state awaiting commit.',false,{repairAttempted:true});}
+          }
+        }
+      }
+      if(independent&&parsed.ok){
         const campaign=App.campaign,originalState=RPGEngine.deepClone(campaign.state),originalNpcs=RPGEngine.deepClone(App.npcs),token=JSON.stringify([campaign.id,campaign.state,App.npcs]);
         let narrationModel=App.lastModelUsed;
         try{
@@ -7039,7 +7076,7 @@
           parsed=verified.parsed;rawReply=verified.raw;App.lastModelUsed=narrationModel;
         }catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(App.campaign?.id===campaign.id&&token===JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))openContinuityRepair(rawReply,mode,playerInput,'Verification blocked save: '+e.message);else showToast(e.message,'error');return false;}
       }
-      // Never spend another paid request automatically on malformed metadata.
+      // Fail closed after the single automatic metadata extraction; never commit invented or unvalidated state.
       if (!parsed.ok) {
         App.isSaving = false;
         $('moveInput').value = playerInput;
@@ -7053,8 +7090,8 @@
       const conflicts=[...RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose),...RPGEngine.worldIntegrityConflicts(App.campaign.state,parsed.state,parsed.prose)];
       if(conflicts.length){
         const campaign=App.campaign,token=JSON.stringify([campaign.id,campaign.state,App.npcs]);
-        if(!manualRepair&&!lightRepair&&App.campaign.state.continuity?.enabled&&App.settings.aiProvider!=='bridge'){
-          try{const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
+        if(!manualRepair&&!lightRepair&&!readChapterDraft()?.repairAttempted&&App.settings.aiProvider!=='bridge'){
+          try{if(!storeChapterDraft(rawReply,mode,playerInput,'Automatic continuity correction pending.',false,{repairAttempted:true}))throw Error('Draft storage unavailable');const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
         }
         App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,conflicts.map(c=>c.message||('Established memory: '+c.fact)).join('; '));return false;
       }
@@ -7214,7 +7251,7 @@
       const playerInput = String(rawInput || '').trim();
       if (mode !== 'continue' && !playerInput) return;
 
-      if(mode!=='ooc'&&readChapterDraft()){openSavedChapterImport();return;}
+      if(mode!=='ooc'&&readChapterDraft()){await resumeSavedChapter();return;}
       if (mode === 'ooc') {
         await sendOocQuery(playerInput);
         return;
@@ -7256,7 +7293,7 @@
       try {
         rawReply = await streamConfiguredAI({
           messages,
-          chapterResponse:!App.campaign.state.continuity?.enabled,
+          chapterResponse:true,
           signal: App.abortController.signal,
           onToken(accumulated) {
             const visible = App.campaign.state.continuity?.independentVerification?'Drafting chapter — pending independent review…':stripStreamingStateMarker(accumulated);
