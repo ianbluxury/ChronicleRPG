@@ -1,0 +1,12 @@
+{
+  "name": "chronicle-rpg-managed",
+  "version": "0.25.0",
+  "private": true,
+  "description": "Chronicle managed runtime",
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "pg": "8.16.3"
+  }
+}
