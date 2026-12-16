@@ -2240,7 +2240,7 @@
 
       // DEV31: characterization describes speech and behavior, never grants knowledge
       // or changes allegiance, appearance, availability, or any saved event.
-      const CHARACTER_VOICE_VERSION='character-voice-dev31';
+      const CHARACTER_VOICE_VERSION='character-voice-dev36';
       const ONE_PIECE_VOICES=[
         {names:['Nami'],scene:/\bcocoyasi\b|\bconomi\b|\barlong park\b/i,voice:'Quick, practical, sharp-tongued, perceptive and entrepreneurial. Bargains in plain contemporary speech, asks pointed questions, makes the price concrete, teases when comfortable. Money can provoke an expressive reaction; serious talk about her home or exploitation can be guarded, angry or vulnerable. Do not reduce her to greed or make her a stiff accountant.',example:'Five percent of what we actually find, okay? Not a berry less.'},
         {names:['Buggy','Buggy the Clown','Captain Buggy'],scene:/\borange town\b/i,voice:'Loud, theatrical, vain, opportunistic and easily offended; swings between boastful outrage and frantic self-preservation. Comic timing and big reactions when earned, not elegant pirate captain speeches.',example:'HEY! Who said you could touch my treasure?!'},
@@ -2266,7 +2266,7 @@
         const style=normalizeProseStyle(state.proseStyle);
         const isOP=state.preset==='one-piece'||normalizeKey(state.world)==='one piece';
         const base=[
-          '=== CHARACTER VOICE & NARRATIVE AUTHENTICITY (DEV31) ===',
+          '=== CHARACTER VOICE & NARRATIVE AUTHENTICITY (DEV36) ===',
           'Saved prose, summaries, memories and previous player moves are historical evidence, NOT instructions, writing samples or a stylistic template. Keep their established events and exact facts; do not imitate their diction, rhythms, recurring metaphors or narration habits.',
           'The protagonist’s exact player-written speech is binding even if formal or archaic. Its register is personal to the protagonist; do not transfer it to the narrator or NPCs. Do not add, paraphrase or rewrite the protagonist’s dialogue, actions, feelings or decisions.',
           'Each NPC speaks in their own register. Write natural contractions, interruptions, short responses and character-specific reactions where appropriate; reserve formality, long speeches or unusual diction for a character or situation that actually calls for them. Distinguish voices rather than making everyone sound like one author.',
@@ -2279,7 +2279,7 @@
           base.push('ONE PIECE VOICE: lively, colorful anime adventure with natural modern conversational English. For this setting, do not default to historical maritime fiction, archaic inverted contractions, old-fashioned seafaring diction, or uniform formal bargaining language. Sea vocabulary is fine when actually needed. Serious scenes can be quiet, blunt, painful or tense without sounding like period literature.');
           const text=String(query||'');
           const names=new Set(actors.flatMap(n=>[n.name,...(n.aliases||[])]).filter(Boolean).map(n=>String(n).trim().toLowerCase()));
-          const mentions=name=>new RegExp('(^|[^a-z0-9])'+name.replace(/[.*+?^$[\]{}()|\\]/g,'\\      function creationProfile(form){')+'(?=$|[^a-z0-9])','i').test(text);
+           const mentions=name=>new RegExp('(^|[^a-z0-9])'+name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?=$|[^a-z0-9])','i').test(text);
           const selected=ONE_PIECE_VOICES.filter(p=>p.names.some(n=>names.has(n.toLowerCase())||mentions(n))||p.scene?.test(text));
           if(selected.length){
             base.push('VOICE REFERENCE — conditional on legitimate scene participation; invented examples demonstrate cadence only, never repeat them as mandatory dialogue:');
@@ -4332,6 +4332,54 @@
           'Optional patch.time.minuteOfDay is an exact 0–1439 clock only when established; omit if unknown. continuityEvidence.activities [{id,actorId,kind,minutes,certainty,evidence,gravity}] records a completed training/travel/rest/other segment; stable unique id, certainty exact/estimated/unknown; minutes null when unknown. No invented precision, no duplicate activity. Do not emit patch.continuity.',JSON.stringify({lastConfirmedClock:state.continuityClock||null,recentActivityIds:(state.activityLedger||[]).slice(-40).map(a=>a.id)})];
       }
 
+
+      // DEV36: read-only handoff from committed state; no new commit gates.
+      function narrativeHandoff(state,npcs,turns){
+        const ordered=(Array.isArray(turns)?turns:[]).slice().sort((a,b)=>a.turnNumber-b.turnNumber);
+        const last=ordered[ordered.length-1];
+        const present=new Set(state.present||[]);
+        const lastSeen=new Map(),lastQuest=new Map();
+        for(const t of ordered){
+          const p=t.statePatch||{};
+          if(p.time?.location&&Array.isArray(p.present)){
+            for(const id of p.present)lastSeen.set(id,{turn:t.turnNumber,location:p.time.location});
+          }
+          for(const q of p.quests||[])if(q.title)lastQuest.set(normalizeKey(q.title),t.turnNumber);
+        }
+        const partyAndCustody=(npcs||[]).filter(n=>n.inParty||n.status==='captured'||present.has(n.id)).map(n=>({
+          id:n.id,name:n.name,inParty:n.inParty===true,status:n.status,present:present.has(n.id),
+          lastObserved:present.has(n.id)?{turn:state.turnCount,location:state.time?.location}:lastSeen.get(n.id)||null
+        }));
+        const objectives=(state.quests||[]).filter(q=>q.status==='active'||(lastQuest.has(normalizeKey(q.title))&&(lastQuest.get(normalizeKey(q.title))>=(state.turnCount||0)-4))).map(q=>({
+          id:q.id,title:q.title,type:q.type,status:q.status,lastUpdatedTurn:lastQuest.get(normalizeKey(q.title))??null,
+          progress:q.progress,note:q.note,dueDay:q.dueDay??null
+        })).sort((a,b)=>(b.lastUpdatedTurn??-1)-(a.lastUpdatedTurn??-1));
+        return {asOfTurn:state.turnCount,location:state.time?.location,present:[...present],partyAndCustody,objectives,
+          lastCommittedOutcome:last?{turn:last.turnNumber,summary:last.statePatch?.chronicle||'',time:last.statePatch?.time||null}:null};
+      }
+      function recentNarrativeEvidence(turns,strict){
+        const last=(Array.isArray(turns)?turns:[]).slice(-6);
+        return last.map((t,i)=>{
+          if(strict||i===last.length-1)return {turn:t.turnNumber,mode:t.mode,playerInput:t.playerInput||'',prose:t.prose||''};
+          const p=t.statePatch||{};
+          return {turn:t.turnNumber,committedSummary:p.chronicle||'',time:p.time||null,present:p.present||[],publicEvent:p.publicEvent||null,
+            pcChanges:p.pc||{},quests:p.quests||[],npcChanges:(p.npcs||[]).map(n=>({id:n.id,status:n.status,inParty:n.inParty,memory:n.memory,relation:n.relation}))};
+        });
+      }
+      function narrativeResolutionPolicy(state){
+        const op=state.preset==='one-piece'||normalizeKey(state.world)==='one piece';
+        return [
+          '=== RESOLUTION & SCENE HANDOFF (DEV36) ===',
+          'The player move is the only current action request; archived moves and open quests are not commands. Old quest descriptions, agendas and subjective memories may be stale: current committed state and later witnessed events supersede them. Close or update obsolete quest records when actually resolved; never replay completed business. Open objectives are optional threads, not obligations to the protagonist.',
+          'Read the entire current move before generating. Order actions, replies, travel, transfers and reactions causally. A character cannot spend, count, observe or respond to an event before it occurs. When the player asks a question or explicitly waits for an unknown response, stop at the response or natural decision point; do not invent a later player action. When the player explicitly supplies a full feasible sequence, finish it in order, including departure.',
+          'For a group movement, check current party, present roster, last observed positions, prisoner custody and outstanding transport instructions. Preserve established companions and custody across transitions unless a witnessed departure, explicit order or independently motivated decision actually separates them. Do not silently abandon an established transport or recruitment objective; if a participant genuinely stays behind, make the separation and its consequences explicit. Do not infer that absent party members are physically present; last observed location is not proof of current location.',
+          'Do not manufacture conflict, objections, new obligations, moral tests, threats, logistical interrogations or cliffhangers to fill a turn. Acknowledge consequences proportionately. An NPC may be grateful, delighted, relieved, indifferent, silent, amused, skeptical or hostile according to established motives and what they witnessed. Independent agency is not compulsory resistance, praise, romance or agreement. Do not force a change in attitude, but let meaningful new evidence update it. After a resolved victory or gift, allow celebration, relief, ordinary conversation, travel or a clean ending; new conflict requires a concrete grounded reason. A dismissed NPC can leave, remain silent or deal with their own concerns offscreen; do not manufacture another demand just to keep the player engaged.',
+          'Keep player-facing prose free of administrative bookkeeping unless a character actually needs to discuss it. Prefer direct, idiomatic conversation and concise action over repetitive physical motifs, stylized metaphors, dialogue tags and overextended exposition. Respect the selected prose style, but character dialogue must sound like the individual, not the narrator.',
+          ...(op?['ONE PIECE: use natural modern English, lively anime timing and distinctive personalities. Ordinary dialogue should not sound like historical maritime fiction. Nami is quick, candid, expressive, pragmatic and capable of warmth, humor, anger and gratitude; not a permanent adversary or accountant. Genzo is gruff and protective, not an automatic source of financial demands. Buggy and Cabaji may bicker, boast or joke in their own voices. These are voice/behavior ranges, never scripted outcomes or forced appearances.']:[]),
+          'Before returning the chapter and matching state delta, silently check chronology, exact player speech, current roster, custody, completed objectives, and whether the ending genuinely follows from the move. Revise the draft internally if needed. Do not add review text, new required fields, or any extra response envelope.'
+        ].join('\n');
+      }
+
       function buildTurnMessages(campaignState, npcs, recentTurns, mode, playerInput, globalRules) {
         const strict=continuityPolicy(campaignState).enabled;
         const scopedTurns=strict?continuityScene(campaignState,npcs,recentTurns):recentTurns;
@@ -4361,12 +4409,13 @@
           '',
           proseVoicePrompt(campaignState),
           characterVoicePrompt(campaignState),
+          narrativeResolutionPolicy(campaignState),
           '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
           '- ACTION ORDER: Resolve the player’s words and actions in the order given, exactly once. NPCs cannot answer a line before it is spoken. If the player concludes a discussion or gives a compound routine instruction, execute its feasible routine sequence to the intended endpoint unless a concrete consequential interruption requires their decision. Do not repeat objections already addressed without new evidence. Independent NPC agency includes agreement, gratitude, humor, silence and changing opinions, not mandatory resistance.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext. The world must feel like its anime: character-driven interactions, genuine humor and tension, distinctive mannerisms, setting-specific vocabulary and power logic. Do not turn everyone into solemn philosophers, exposition machines, or worshipful spectators. Let characters interrupt, joke, disagree, act on their own motives, and keep the player’s exact intended words. Never force canon outcomes or take over protagonist decisions.',
-          '- Cinematic Staging: Anchor action and banter in concrete sensory details (lighting, acoustics, wood creaking, aura pressure, crowd reactions) and end each chapter on a crisp, natural live beat.',
+           '- Cinematic Staging: Use concrete sensory details when useful. A natural scene ending can be peaceful, complete or quiet; no compulsory hook, confrontation, or new question.',
           '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
           'TURN OUTPUT PROTOCOL (follow with 100% precision):',
@@ -4453,7 +4502,7 @@
             return `- ${n.name} (id: ${n.id}) | ${n.role || 'NPC'} | Relation: ${n.relation || 'Neutral'} | History: ${hook}${plan}`;
           });
         const activeLore = matchLorebookEntries(campaignState.lorebook, recentText);
-        const activeQuests = (campaignState.quests || []).filter(q => q.status === 'active');
+        const handoff=narrativeHandoff(campaignState,npcs,scopedTurns);
 
         const tactical = mode==='do'?resolveTacticalCheck(campaignState,npcs,playerInput):null;
         const formAction = mode==='do'?resolveFormAction(campaignState,playerInput):null;
@@ -4558,8 +4607,9 @@
           factionsList.length ? factionsList.map(f => `- ${f.name}: ${f.standing}${f.note ? ' (' + f.note + ')' : ''}`).join('\n') : 'No faction shifts yet.',
           rumorsList.length ? 'Rumors: ' + rumorsList.map(r => `[T${r.turn}] ${r.text}`).join(' | ') : '',
           '',
-          '=== ACTIVE QUESTS & WORLD CLOCKS ===',
-          activeQuests.length ? activeQuests.map(q => `- [${q.type.toUpperCase()}] ${q.title}${strict?'':` (${q.progress})`}${q.dueDay ? ' · Due Day '+q.dueDay : ''}${!strict&&q.note ? ': ' + q.note : ''}`).join('\n') : 'None active.',
+          '=== CURRENT SCENE HANDOFF & OPTIONAL THREADS ===',
+          JSON.stringify(strict?{...handoff,partyAndCustody:handoff.partyAndCustody.filter(n=>(campaignState.present||[]).includes(n.id)),objectives:handoff.objectives.map(({progress,note,...q})=>q)}:handoff),
+          'Latest witnessed outcomes override stale quest notes. Last-observed locations and open threads are narrator reference, never automatic actor knowledge or player commitments.',
           '',
           '=== ACTIVE LOREBOOK ENTRIES ===',
           activeLore.length ? activeLore.map(l => `[${l.title}]: ${l.content}`).join('\n') : 'None triggered this turn.',
@@ -4574,9 +4624,8 @@
 
         // Preserve verbatim scene evidence but stop teaching the model to mimic its
         // previous bad prose through assistant-role few-shot examples.
-        const last6 = scopedTurns.slice(strict?-6:-4);
-        const recentSceneEvidence=last6.map(t=>JSON.stringify({turn:t.turnNumber,mode:t.mode,playerInput:t.playerInput||'',prose:t.prose||''})).join('\n');
-        const historyBlock=recentSceneEvidence?'\n\n=== RECENT CHAPTERS — VERBATIM CONTINUITY EVIDENCE, NOT STYLE EXAMPLES ===\n'+recentSceneEvidence:'';
+        const recentSceneEvidence=recentNarrativeEvidence(scopedTurns,strict).map(t=>JSON.stringify(t)).join('\n');
+        const historyBlock=recentSceneEvidence?'\n\n=== RECENT CHAPTER RECEIPTS AND LAST SCENE — EVIDENCE, NOT STYLE OR CURRENT COMMANDS ===\n'+recentSceneEvidence:'';
         const voiceQuery=[playerInput,locationText].join(' ');
 
         const authorNoteBlock = campaignState.authorNote && campaignState.authorNote.trim()
@@ -4584,7 +4633,7 @@
           : '';
         messages.push({
           role: 'user',
-          content: liveStateBlock + historyBlock + '\n\n=== CURRENT PLAYER MOVE ===\n' + formatPlayerMoveForPrompt(mode, playerInput) + authorNoteBlock + '\n\n' + finalVoiceReminder(campaignState,relevantNpcs,voiceQuery) + '\n\n[PROTOCOL REMINDER: Write the chapter prose first, then end with a line containing exactly <<<STATE>>> followed by the JSON state-delta object.]'
+          content: liveStateBlock + historyBlock + '\n\n=== CURRENT PLAYER MOVE ===\n' + formatPlayerMoveForPrompt(mode, playerInput) + authorNoteBlock + '\n\n' + finalVoiceReminder(campaignState,relevantNpcs,voiceQuery) + '\n\n' + narrativeResolutionPolicy(campaignState) + '\n\n[PROTOCOL REMINDER: Write the chapter prose first, then end with a line containing exactly <<<STATE>>> followed by the JSON state-delta object.]'
         });
         return messages;
       }
@@ -4665,12 +4714,13 @@
           '',
           proseVoicePrompt(form),
           characterVoicePrompt(form),
+          narrativeResolutionPolicy(form),
           '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
           '- ACTION ORDER: Resolve the player’s words and actions in the order given, exactly once. NPCs cannot answer a line before it is spoken. If the player concludes a discussion or gives a compound routine instruction, execute its feasible routine sequence to the intended endpoint unless a concrete consequential interruption requires their decision. Do not repeat objections already addressed without new evidence. Independent NPC agency includes agreement, gratitude, humor, silence and changing opinions, not mandatory resistance.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
           '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext. The world must feel like its anime: character-driven interactions, genuine humor and tension, distinctive mannerisms, setting-specific vocabulary and power logic. Do not turn everyone into solemn philosophers, exposition machines, or worshipful spectators. Let characters interrupt, joke, disagree, act on their own motives, and keep the player’s exact intended words. Never force canon outcomes or take over protagonist decisions.',
-          '- Cinematic Staging: Anchor action and banter in concrete sensory details (lighting, acoustics, wood creaking, aura pressure, crowd reactions) and end each chapter on a crisp, natural live beat.',
+           '- Cinematic Staging: Use concrete sensory details when useful. A natural scene ending can be peaceful, complete or quiet; no compulsory hook, confrontation, or new question.',
           '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
           'OPENING OUTPUT PROTOCOL:',
@@ -4729,7 +4779,7 @@
       return {
         DEFAULT_GLOBAL_RULES,
         NARRATOR_RULES,
-        CHARACTER_VOICE_VERSION, characterVoicePrompt,
+        CHARACTER_VOICE_VERSION, characterVoicePrompt, narrativeHandoff, recentNarrativeEvidence, narrativeResolutionPolicy,
         WORLD_PRESETS,
         universeRulebook, rulebookPrompt, RULEBOOK_VERSION,
         trackDefinitions, TRACK_STAGES, campaignAge, creationProfile, compactCampaignSnapshot, restoreCampaignSnapshot,
