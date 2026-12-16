@@ -2850,6 +2850,38 @@
 
       // World integrity v1: scoped, source-backed canon and conserved tracked cash.
       // Historical projections are never spendable balances. Unknown is not zero.
+
+      function canonSceneReference(state,query=''){
+        const preset=state.preset,era=state.creation?.era||state.era||'',canon=(state.creation?.continuity||state.continuity)==='canon';
+        const q=String(query).toLowerCase();
+        const entries=[];
+        const add=(text,source)=>entries.push({text,source});
+        if(preset==='one-piece'&&canon&&/before luffy sets sail|east blue/i.test(era)){
+          if(/arlong|conomi|cocoyasi|nami|nezumi|hatchan|fish.man/.test(q)){
+            add('East Blue baseline: Nami is a coerced cartographer and pirate thief working to buy her village back; the agreement is 100 million berries. Her dream is charting the world. Private motives are not automatically visible.','https://one-piece.com/comics/o9/index.html');
+            add('Arlong leads the fish-man pirates occupying Nami’s home village. Nami and Nojiko were raised by Bell-mère, who died protecting them. Do not replace established characters with invented equivalents.','https://one-piece.com/character/Belle_Mere/');
+            add('Nami’s trust and allegiance depend on what has actually occurred in this campaign; do not import her later Straw Hat membership or future abilities.','https://one-piece.com/character/nami/index.html');
+          }
+          if(/baratie|sanji|zeff|krieg|mihawk/.test(q)){
+            add('Baratie is the sea restaurant associated with Zeff and Sanji. Sanji is a capable cook, indebted to Zeff, with the dream of finding the All Blue. Before Luffy’s voyage he has not joined the Straw Hats.','https://one-piece.com/character/sanji/index.html');
+            add('Mihawk is a Warlord in the East Blue era; Krieg leads a major East Blue pirate fleet. Their canonical encounter is not a scheduled event in this divergent campaign.','https://one-piece.com/story/east_blue/index.html');
+          }
+          if(/loguetown|smoker|tashigi/.test(q)){
+            add('Loguetown is a Marine station at the approach to the Grand Line; Smoker was stationed there and Tashigi serves under him. Use era-appropriate roles, not later promotions.','https://one-piece.com/character/smoker/');
+            add('Tashigi is associated with Loguetown and has a strong interest in swords; her future adventures and promotions have not occurred merely because they exist in canon.','https://one-piece.com/character/tashigi/index.html');
+          }
+          if(/buggy|cabaji|mohji|orange town/.test(q)){
+            add('Buggy has the Bara Bara no Mi; Mohji is his beast-tamer vice captain. Honor current crew hierarchy and established campaign changes rather than reverting Buggy to canon leadership.','https://one-piece.com/character/Mohji/index.html');
+          }
+        }
+        if(preset==='dragon-ball'&&canon&&/age 761|saiyan arc|raditz/i.test(era)&&/raditz|vegeta|nappa|frieza|saiyan|scouter|dragon ball/.test(q)){
+          add('Saiyan-era baseline: Vegeta is proud, calculating and ruthless; his original motive for the Dragon Balls is immortality. Nappa is his subordinate and Raditz is Goku’s older brother. Established campaign divergence overrides canon deaths and encounters.','https://en.dragon-ball-official.com/news/01_3929.html');
+          add('Raditz is cunning and capable of deception, not automatically loyal or cowardly. Honor his witnessed development in the current campaign rather than resetting him.','https://en.dragon-ball-official.com/news/01_504.html');
+          add('Frieza destroyed Planet Vegeta. That objective fact does not determine which Saiyans knew or believed it at a particular moment. Consult individual knowledge and memories.','https://en.dragon-ball-official.com/news/01_3406.html');
+        }
+        return entries;
+      }
+
       function worldIntegrityContext(state){
         const active=state.preset==='one-piece'&&state.creation?.continuity==='canon'&&/before luffy sets sail/i.test(state.creation?.era||'');
         const conomi=active&&/arlong|conomi|cocoyasi|coco village/i.test(state.time?.location||'');
@@ -4318,8 +4350,8 @@
         }));
 
         const allowedTurns=new Set(scopedTurns.map(t=>t.turnNumber));
-        const chronicleLines = (campaignState.chronicle || []).filter(c=>!strict||allowedTurns.has(c.turn)).slice(-32).map(c => `[Day ${c.day || 1} · T${c.turn}] ${c.text}`).join('\n');
-        const recallActors=relevantNpcs.filter(n=>n.inParty||(campaignState.present||[]).includes(n.id)||mentionedIds.has(n.id));
+        const chronicleLines = (campaignState.chronicle || []).filter(c=>!strict||allowedTurns.has(c.turn)).slice(strict?-32:-16).map(c => `[Day ${c.day || 1} · T${c.turn}] ${c.text}`).join('\n');
+        const recallActors=relevantNpcs.filter(n=>n.inParty||(campaignState.present||[]).includes(n.id)||mentionedIds.has(n.id)||recentText.includes(n.name.toLowerCase()));
         const recalledEpisodes = strict?recallEpisodes(scopedTurns,playerInput,locationText,recallActors.map(n=>n.name)):lightweightRecall(scopedTurns,playerInput,locationText,recallActors);
         const historicalContext = recalledEpisodes.slice().sort((a,b)=>a.turn-b.turn).map(e =>
           JSON.stringify({turn:e.turn,location:e.location,summary:e.summary,excerpt:e.excerpt}));
@@ -4380,6 +4412,9 @@
           }, null, 2),
           '',
           ...worldIntegrityPrompt(campaignState),
+          '=== SELECTED CANON REFERENCE (ERA-SCOPED; NOT NPC KNOWLEDGE) ===',
+          JSON.stringify(canonSceneReference(campaignState,[playerInput,locationText,...relevantNpcs.map(n=>n.name)].join(' '))),
+          'Use relevant canon as baseline only. Established campaign events override outcomes. For unverified details, keep narration neutral instead of inventing canon names, ranks, relationships, amounts or dates.',
           ...continuityPrompt(campaignState,npcs),
           '=== RELEVANT CHARACTERS, AGENDAS & MEMORIES (STRICT FOG OF WAR) ===',
           npcContext.length ? JSON.stringify(npcContext, null, 2) : 'None yet.',
@@ -4414,13 +4449,13 @@
         ];
 
         // Last 6 full chapters for deeper multi-turn banter & callbacks
-        const last6 = scopedTurns.slice(-6);
+        const last6 = scopedTurns.slice(strict?-6:-4);
         for (const t of last6) {
           if (t.playerInput && t.mode !== 'opening') {
             messages.push({ role: 'user', content: formatPlayerMoveForPrompt(t.mode, t.playerInput) });
           }
-          const patchExample = t.statePatch || { time: campaignState.time, pc: { hpChange: 0, staminaChange: 0, energyChange: 0, moneyChange: 0, bounty: null }, xp: 0, skills: [], items: [], newAbilities: [], npcs: [], present: campaignState.present || [], titles: [], chronicle: 'Scene continued.' };
-          messages.push({ role: 'assistant', content: strict ? t.prose : `${t.prose}\n\n<<<STATE>>>\n${JSON.stringify(patchExample)}` });
+          const patchExample = t.statePatch || { time: campaignState.time, chronicle: 'Scene continued.' };
+          messages.push({ role: 'assistant', content: t.prose });
         }
 
         const authorNoteBlock = campaignState.authorNote && campaignState.authorNote.trim()
@@ -4582,7 +4617,7 @@
         skillXpNeeded,
         parseStateResponse,
         validatePatch, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
-        npcIntelligenceContext, durableMemoryEntries, recallDurableMemory, memoryRegressionConflicts,
+        npcIntelligenceContext, durableMemoryEntries, recallDurableMemory, memoryRegressionConflicts, canonSceneReference,
         resolveTacticalCheck,
         enforceTacticalCheck,
         resolveFormAction,
