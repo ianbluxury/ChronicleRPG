@@ -1822,6 +1822,7 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
+  <script src="./lib/training-progress.js"></script>
   <script>
     /* =========================================================================
        CORE RPG ENGINE (Pure, deterministic game rules & protocol parser)
@@ -3252,6 +3253,12 @@
         applyInformationPropagation(campaignState,nextState,existingNpcs,patch,turnNumber,events);
         applyGrowth(campaignState,nextState,events,turnNumber);
         const pc = nextState.pc;
+        // DEV39: explicit completed training replaces legacy award metadata for this chapter.
+        // Preserve the original parsed patch for independent server replay.
+        const structured = globalThis.ChronicleTraining?.resolve(campaignState,existingNpcs,patch,proseText,nextState.time.day,turnNumber) || null;
+        if(structured){
+          patch={...patch,xp:0,skills:[],universePractice:[],npcs:(patch.npcs||[]).map(n=>{const {training,...rest}=n;return rest;})};
+        }
         if (patch.pc && typeof patch.pc === 'object') {
           if(patch.pc.combatProfile&&!pc.combatProfile)pc.combatProfile=deepClone(patch.pc.combatProfile);
           const hpDelta = Number(patch.pc.hpChange) || 0;
@@ -3605,6 +3612,20 @@
         }
 
         applyUniverseProgress(nextState,patch,turnNumber,events);
+        if(structured){
+          if(structured.ledger!==undefined)nextState.trainingProgress=structured.ledger;
+          if(structured.pc){
+            const capacities=[['hp','maxHp'],['stamina','maxStamina'],['energy','maxEnergy']];
+            for(const [value,max] of capacities)if(Number.isFinite(structured.pc[max]))pc[value]=clamp(pc[value]+structured.pc[max]-pc[max],0,structured.pc[max]);
+            Object.assign(pc,structured.pc);
+          }
+          for(const [id,profile] of Object.entries(structured.npcs)){
+            const npc=npcMap.get(id);if(!npc)continue;
+            touchNpc(id);
+            npc.intelligence={...(npc.intelligence||{}),training:profile.training,...(profile.combatProfile?{combatProfile:profile.combatProfile}:{})};
+          }
+          events.trainingReceipts=structured.receipt;
+        }
         applyCanonTimeline(nextState,patch,turnNumber,events);
         nextState.turnCount = turnNumber;
 
@@ -4597,6 +4618,7 @@
           '- Persistent injuries [{id,label,severity,recoverDay}] use severity 1-3 and an absolute recovery day or null. Report injuryRecovery [id] only after actual recovery or treatment; no automatic healing of lasting injuries. Do not give the protagonist injuries that were not narrated.',
           '- Transformations are activated/deactivated mechanically only by an explicit player FORM action. Respect duration, costs and established lore; a form expiring does not erase its learned technique.',
           '- universePractice [{id,xp,evidence,milestone}] records earned practice in a listed universe track. milestone=true only after demonstrated mastery. XP alone never grants bloodline, new powers, guild or military rank. Preserve extraordinary starting capabilities and restrictions. Do not make all worlds use the same lore.',
+          ...(campaignState.preset==='one-piece'&&!campaignState.continuity?.enabled?['- DEV39 optional trainingSessions: [{id,actorId,day,minutes,discipline,intensity,productivity,recovery,completed,evidence,milestone,milestoneEvidence,capability}]. Only use for genuinely completed and narrated training, not elapsed idle time, travel, planned sessions or promises. actorId is pc or exact established NPC id. Give unique stable IDs, absolute campaign days, 1–600 minutes per session and at most 600 minutes total per actor per day, intensity light/moderate/intensive, productivity and recovery integers 1–100, completed true, evidence an exact excerpt from THIS chapter. Disciplines: conditioning, speed, martial, armament, observation, conqueror, sparring, seamanship, swordsmanship, fishman, devilfruit, logistics. Explicit demonstrated milestone evidence must be an exact excerpt; no automatic advanced Haki. Do not combine structured sessions with legacy xp, skills, universePractice or NPC training awards in the same chapter. Ordinary chapters may omit trainingSessions.']:[]),
           '- canonEvents [{id,title,baseline,status,dueDay,cause,outcome}] records a known canon anchor as planned first. Resolve as occurred/diverged/averted only when narrated; include cause and outcome. Never invent exact canon dates when uncertain. dueDay is optional campaign day, not a canon calendar date. Do not force canon back onto its original path after divergence.',
           '- Do not report more inventory consumption than the protagonist owns. Do not award XP for repetitive chatter or unearned feats.',
           '- Omit unchanged skills/items/newAbilities/titles (empty arrays [] are fine). Do not wrap JSON in commentary.'
@@ -4712,6 +4734,7 @@
               money: campaignState.pc.money, bounty: campaignState.pc.bounty,
               statusEffects: campaignState.pc.statusEffects || [],
               combatProfile: campaignState.pc.combatProfile || null,
+              trainingDevelopment: campaignState.trainingProgress?.actors?.pc || null,
               techniques: campaignState.pc.techniques||[], injuries: campaignState.pc.injuries||[], activeForm: activeFormFor(campaignState.pc,(campaignState.turnCount||0)+1),
               attributes: campaignState.pc.attributes,
               abilities: campaignState.pc.abilities,
