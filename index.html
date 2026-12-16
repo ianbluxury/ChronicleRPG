@@ -2457,34 +2457,37 @@
       }
 
       function parseStateResponse(rawText) {
-        const text = String(rawText || '');
-        const markerMatch = text.match(/(?:\*\*)?<{2,3}\s*STATE\s*>{2,3}(?:\*\*)?/i);
-        if (markerMatch) {
-          const idx = markerMatch.index;
-          const prose = text.slice(0, idx).trim();
-          let jsonPart = text.slice(idx + markerMatch[0].length).trim();
-          jsonPart = jsonPart.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-          const parsed = tryParseJsonTolerant(jsonPart);
-          if (parsed.ok) return { ok: true, prose, state: parsed.data, error: null };
-          return { ok: false, prose, state: null, error: parsed.error };
+        const text=String(rawText||'');
+        const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+        const isState=v=>object(v)&&['time','pc','npcs','present','chronicle'].some(k=>Object.prototype.hasOwnProperty.call(v,k));
+        const unwrap=v=>object(v)&&typeof v.prose==='string'&&object(v.state)?{ok:true,prose:v.prose.trim(),state:v.state,error:null}:null;
+        // Structured envelope, optionally fenced. JSON.parse preserves the prose.
+        const whole=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+        if(whole.startsWith('{')){
+          try{const result=unwrap(JSON.parse(whole));if(result)return result;}catch(_){}
         }
-
-        // Fallback: if model omitted <<<STATE>>> but appended a ```json {...}``` block with RPG state keys
-        const fencedMatch = text.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```\s*$/i);
-        if (fencedMatch) {
-          const parsed = tryParseJsonTolerant(fencedMatch[1]);
-          if (parsed.ok && parsed.data && ('chronicle' in parsed.data || 'npcs' in parsed.data || 'pc' in parsed.data || 'time' in parsed.data)) {
-            const prose = text.slice(0, fencedMatch.index).trim();
-            return { ok: true, prose, state: parsed.data, error: null };
-          }
+        // Legacy marker (including case, spacing, and markdown variations).
+        const marker=text.match(/(?:\*\*)?<{2,3}\s*STATE\s*>{2,3}(?:\*\*)?/i);
+        if(marker){
+          const prose=text.slice(0,marker.index).trim(),parsed=tryParseJsonTolerant(text.slice(marker.index+marker[0].length));
+          if(parsed.ok&&isState(parsed.data))return {ok:true,prose,state:parsed.data,error:null};
+          return {ok:false,prose,state:null,error:parsed.ok?'State object has no recognized RPG fields.':parsed.error};
         }
-
-        return {
-          ok: false,
-          prose: text.trim(),
-          state: null,
-          error: 'Missing <<<STATE>>> marker in model response.'
-        };
+        // Recover a complete final state object even if the separator was omitted.
+        // Only accept a JSON object at the very end, beginning on a separate line.
+        const tail=text.trimEnd().replace(/\s*```$/,'').trimEnd();
+        const starts=[];for(const m of tail.matchAll(/(?:^|\n)[ \t]*(?:```(?:json)?[ \t]*\n[ \t]*)?\{/gi))starts.push(m.index+m[0].lastIndexOf('{'));
+        for(const start of starts){
+          try{
+            const data=JSON.parse(tail.slice(start));
+            const envelope=unwrap(data);if(envelope&&tail.slice(0,start).replace(/[\s`]/g,'').length===0)return envelope;
+            if(isState(data)){
+              const prose=tail.slice(0,start).replace(/\s*```(?:json)?\s*$/i,'').replace(/\s*(?:STATE(?:\s+JSON)?\s*:)\s*$/i,'').trim();
+              if(prose)return {ok:true,prose,state:data,error:null};
+            }
+          }catch(_){}
+        }
+        return {ok:false,prose:text.trim(),state:null,error:'No complete chapter state was returned. Preserve this draft; do not regenerate the story.'};
       }
 
       // Distinct IDs denote distinct people. Never infer identity from a name prefix.
@@ -5271,57 +5274,49 @@
     /* =========================================================================
        MULTI-PROVIDER STREAMING AI CLIENTS (Gemini Free Tier, OpenRouter, OpenAI)
        ========================================================================= */
-    async function streamOpenAICompatible({ endpoint, apiKey, model, extraHeaders, messages, signal, onToken }) {
+    function chapterRequestConfig(endpoint,model,messages,chapterResponse){
+      if(!chapterResponse)return {messages,options:{}};
+      let host='';try{host=new URL(endpoint).hostname.toLowerCase();}catch(_){}
+      const official=host==='api.deepseek.com';
+      const routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
+      const structured=official||routed;
+      const contract='FINAL OUTPUT CONTRACT (overrides all earlier output-format examples): Return a single JSON object with exactly two top-level fields: "state" (the complete state delta object with all mandatory RPG fields) and "prose" (the full chapter as a JSON string). Put state first and prose second. Plan the chapter and its state together; never invent an event for the state or omit a narrated change. JSON only, no Markdown fence, no <<<STATE>>> delimiter, no text outside the object. Keep the chapter at the requested length. Use escaped newlines and quotes in the prose string. Example: {"state":{"time":{"day":1,"timeOfDay":"Morning","location":"Existing location"},"pc":{"hpChange":0,"staminaChange":0,"energyChange":0,"moneyChange":0},"npcs":[],"present":[],"chronicle":"Example only; use actual scene facts."},"prose":"The chapter goes here."}';
+      const next=messages.map((m,i)=>i===0&&m.role==='system'?{...m,content:m.content+'\n\n'+contract}:m);
+      return {messages:next,options:structured?{response_format:{type:'json_object'},max_tokens:8192}:{}};
+    }
+    async function streamOpenAICompatible({ endpoint, apiKey, model, extraHeaders, messages, signal, onToken, chapterResponse=false }) {
+      const config=chapterRequestConfig(endpoint,model,messages,chapterResponse);
+      if(chapterResponse)App.lastChapterFinish=null;
       const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: Object.assign({
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + apiKey
-        }, extraHeaders || {}),
-        body: JSON.stringify({
-          model,
-          messages,
-          stream: true,
-          temperature: 0.85
-        }),
+        method:'POST',
+        headers:Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+apiKey},extraHeaders||{}),
+        body:JSON.stringify({model,messages:config.messages,stream:true,temperature:0.85,...config.options}),
         signal
       });
-
-      if (!res.ok) {
-        let msg = `API HTTP ${res.status}`;
-        try {
-          const errJson = await res.json();
-          if (errJson.error?.message) msg = errJson.error.message;
-        } catch (_) {}
-        throw new Error(msg);
+      if(!res.ok){
+        let msg='API HTTP '+res.status;try{const e=await res.json();if(e.error?.message)msg=e.error.message;}catch(_){}
+        throw Error(msg);
       }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      let fullText = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (payload === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(payload);
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (delta) {
-              fullText += delta;
-              if (onToken) onToken(fullText);
-            }
-          } catch (_) {}
-        }
+      const reader=res.body.getReader(),decoder=new TextDecoder('utf-8');
+      let buffer='',fullText='',finish=null,streamError=null;
+      const consume=line=>{
+        const trimmed=line.trim();if(!trimmed.startsWith('data:'))return;
+        const payload=trimmed.slice(5).trim();if(!payload||payload==='[DONE]')return;
+        let parsed;try{parsed=JSON.parse(payload);}catch(_){return;}
+        if(parsed.error){streamError=String(parsed.error.message||'Provider stream error');return;}
+        const choice=parsed.choices?.[0];if(choice?.finish_reason)finish=choice.finish_reason;
+        const delta=choice?.delta?.content;
+        if(typeof delta==='string'&&delta){fullText+=delta;if(onToken)onToken(fullText);}
+      };
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        buffer+=decoder.decode(value,{stream:true});
+        const lines=buffer.split('\n');buffer=lines.pop()||'';for(const line of lines)consume(line);
       }
+      buffer+=decoder.decode();if(buffer.trim())for(const line of buffer.split('\n'))consume(line);
+      if(chapterResponse)App.lastChapterFinish=streamError?'provider_error':finish;
+      if(streamError&&!fullText.trim())throw Error(streamError);
       return fullText;
     }
 
@@ -5476,7 +5471,7 @@
       throw new Error('All models busy/capped: ' + failures.join(' · ') + '. Try again in a minute.');
     }
 
-    async function streamConfiguredAI({ messages, signal, onToken, modelOverride }) {
+    async function streamConfiguredAI({ messages, signal, onToken, modelOverride, chapterResponse=false }) {
       const s = App.settings;
       if (s.aiProvider === 'gemini') {
         if (!s.geminiKey) throw new Error('Enter your free Google AI Studio (Gemini) API key in Settings.');
@@ -5492,7 +5487,8 @@
           extraHeaders: { 'X-Title': 'Chronicle RPG' },
           messages,
           signal,
-          onToken
+          onToken,
+          chapterResponse
         });
       }
       if (s.aiProvider === 'openai') {
@@ -5504,7 +5500,8 @@
           model: modelOverride || s.openaiModel || 'gpt-4o',
           messages,
           signal,
-          onToken
+          onToken,
+          chapterResponse
         });
       }
       if (s.aiProvider === 'custom') {
@@ -5518,7 +5515,8 @@
           model: modelOverride || s.customModel.trim(),
           messages,
           signal,
-          onToken
+          onToken,
+          chapterResponse
         });
       }
       throw new Error('Bridge mode active — use Paste Reply.');
@@ -6937,6 +6935,10 @@
     }
 
     function stripStreamingStateMarker(fullText) {
+      if(/^\s*(?:```(?:json)?\s*)?\{/.test(fullText)){
+        const parsed=RPGEngine.parseStateResponse(fullText);
+        return parsed.ok?parsed.prose:'Generating chapter and game state…';
+      }
       const idx = fullText.search(/<<<\s*STATE\s*>>>/i);
       if (idx !== -1) return fullText.slice(0, idx).trimEnd();
       const partial = fullText.match(/<+(?:S(?:T(?:A(?:T(?:E(?:>{0,3})?)?)?)?)?)?$/i);
@@ -6998,6 +7000,9 @@
       storeChapterDraft(rawReply,mode,playerInput,'Generated chapter awaiting validation.',true);
       updateInputState();
       let parsed = RPGEngine.parseStateResponse(rawReply),verified=null;
+      if(!parsed.ok&&App.lastChapterFinish==='length')parsed.error='Provider stopped at its output limit before returning a complete chapter. No new AI request was made.';
+      if(!parsed.ok&&App.lastChapterFinish==='provider_error')parsed.error='Provider interrupted the response before returning complete state.';
+      App.lastChapterFinish=null;
       const independent=App.campaign.state.continuity?.independentVerification===true;
       const validate = result => {
         if (!result.ok) return result;
@@ -7243,9 +7248,11 @@
       updateInputState();
 
       let rawReply = '';
+      App.lastChapterFinish=null;
       try {
         rawReply = await streamConfiguredAI({
           messages,
+          chapterResponse:!App.campaign.state.continuity?.enabled,
           signal: App.abortController.signal,
           onToken(accumulated) {
             const visible = App.campaign.state.continuity?.independentVerification?'Drafting chapter — pending independent review…':stripStreamingStateMarker(accumulated);
