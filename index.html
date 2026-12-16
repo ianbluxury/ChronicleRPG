@@ -5281,7 +5281,11 @@
       const routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
       const structured=official||routed;
       const contract='FINAL OUTPUT CONTRACT (overrides all earlier output-format examples): Return a single JSON object with exactly two top-level fields: "state" (the complete state delta object with all mandatory RPG fields) and "prose" (the full chapter as a JSON string). Put state first and prose second. Plan the chapter and its state together; never invent an event for the state or omit a narrated change. JSON only, no Markdown fence, no <<<STATE>>> delimiter, no text outside the object. Keep the chapter at the requested length. Use escaped newlines and quotes in the prose string. Example: {"state":{"time":{"day":1,"timeOfDay":"Morning","location":"Existing location"},"pc":{"hpChange":0,"staminaChange":0,"energyChange":0,"moneyChange":0},"npcs":[],"present":[],"chronicle":"Example only; use actual scene facts."},"prose":"The chapter goes here."}';
-      const next=messages.map((m,i)=>i===0&&m.role==='system'?{...m,content:m.content+'\n\n'+contract}:m);
+      const next=messages.map((m,i)=>{
+        if(i===0&&m.role==='system')return {...m,content:m.content+'\n\n'+contract};
+        if(i===messages.length-1&&m.role==='user')return {...m,content:m.content.replace(/\[PROTOCOL REMINDER:[^\]]*\]$/,'').trimEnd()+'\n\n'+contract};
+        return m;
+      });
       return {messages:next,options:structured?{response_format:{type:'json_object'},max_tokens:8192}:{}};
     }
     async function streamOpenAICompatible({ endpoint, apiKey, model, extraHeaders, messages, signal, onToken, chapterResponse=false }) {
