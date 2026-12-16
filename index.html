@@ -2381,6 +2381,17 @@
         return out;
       }
 
+      // A chronicle entry is an index into saved prose, not an independent event.
+      // Never require a model-generated synopsis to save otherwise valid state.
+      function recoverChapterMetadata(patch,prose,npcs=[]){
+        const p=normalizeNpcPatch(patch,npcs);
+        if(!p||typeof p!=='object'||Array.isArray(p))return p;
+        if(p.chronicle==null||(typeof p.chronicle==='string'&&!p.chronicle.trim())){
+          const exact=String(prose||'').trim();
+          if(exact)p.chronicle=exact.slice(0,600);
+        }
+        return p;
+      }
       function validatePatch(patch, currentDay = 1, opening = false) {
         const fail = message => { throw new Error(message); };
         const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -4680,7 +4691,7 @@
         levelXpNeeded,
         skillXpNeeded,
         parseStateResponse,
-        validatePatch, normalizeNpcPatch, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
+        validatePatch, normalizeNpcPatch, recoverChapterMetadata, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
         npcIntelligenceContext, durableMemoryEntries, recallDurableMemory, memoryRegressionConflicts, canonSceneReference,
         resolveTacticalCheck,
         enforceTacticalCheck,
@@ -6506,6 +6517,7 @@
           <button class="menu-btn" data-menu-action="narrator-qa"><span>Disposable narrator QA</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="journal"><span>Adventure journal</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="rulebook"><span>Universe rulebook</span><span>›</span></button>
+          <button class="menu-btn" data-menu-action="recover-chapter" ${!App.campaign ? 'disabled' : ''}><span>Recover saved chapter (free)</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="world-ledger" ${!App.campaign ? 'disabled' : ''}><span>World integrity &amp; ledger (OOC)</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
@@ -6954,12 +6966,36 @@
       }
     }
 
+    function draftStorageKey(){return App.campaign?'chronicle_rpg_draft_v1:'+App.campaign.id+':'+App.campaign.state.turnCount:null;}
+    function storeChapterDraft(raw,mode,input,message='',metadataOnly=false){
+      const key=draftStorageKey();if(!key)return false;
+      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,model:App.lastModelUsed||'',message,metadataOnly};
+      return safeStorageSet(key,JSON.stringify(d));
+    }
+    function readChapterDraft(){
+      try{const key=draftStorageKey(),d=key?JSON.parse(safeStorageGet(key)||'null'):null;
+        return d&&d.campaignId===App.campaign.id&&d.turn===App.campaign.state.turnCount&&typeof d.raw==='string'?d:null;
+      }catch(_){return null;}
+    }
+    function openSavedChapterImport(){
+      if(!App.campaign||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
+      const d=readChapterDraft();
+      if(d){App.lastModelUsed=d.model;openContinuityRepair(d.raw,d.mode,d.input,d.message||'Recovered chapter. Validate without another AI call.',!!d.metadataOnly);return;}
+      openModal('Recover existing chapter — no AI request',
+        '<div class="field-hint">Paste the complete preserved chapter including its STATE JSON. Enter the original move, not a new action. This validates and saves the existing response without regenerating it.</div>'+
+        '<div class="field-group"><label class="field-label">Original move type</label><select id="recoverMode" class="select-input"><option value="do">Do</option><option value="say">Say</option><option value="story">Story</option><option value="continue">Continue</option></select></div>'+
+        '<textarea class="text-area" id="recoverInput" placeholder="Original player move">'+escapeHtml($('moveInput').value||'')+'</textarea>'+
+        '<textarea class="text-area" id="recoverRaw" style="min-height:250px;" placeholder="Paste complete generated chapter here"></textarea>'+
+        '<button class="action-pill-btn primary" id="recoverExistingChapter">Validate existing chapter (free)</button>');
+    }
     function openContinuityRepair(raw,mode,input,message,metadataOnly=false){
+      const draftSaved=storeChapterDraft(raw,mode,input,message,metadataOnly);
       App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw,metadataOnly,message};
-      openModal(metadataOnly?'Chapter preserved — state repair':'Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">Your generated chapter is retained. Correct its state and validate without regenerating the story. '+(App.campaign.state.continuity?.independentVerification?'Strict mode requires independent review.':'Manual validation makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>'+(metadataOnly&&App.settings.aiProvider!=='bridge'&&!App.campaign.state.continuity?.independentVerification?'<button class="action-pill-btn" id="repairChapterState">Repair state only (one AI request)</button>':''));
+      openModal(metadataOnly?'Chapter preserved — state repair':'Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">'+(draftSaved?'Draft saved on this device. Reopen from the menu after refreshing.':'Browser storage unavailable: copy the entire draft before closing.')+'</div><div class="field-hint">Your generated chapter is retained. Correct its state and validate without regenerating the story. '+(App.campaign.state.continuity?.independentVerification?'Strict mode requires independent review.':'Manual validation makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>'+(metadataOnly&&App.settings.aiProvider!=='bridge'&&!App.campaign.state.continuity?.independentVerification?'<button class="action-pill-btn" id="repairChapterState">Repair state only (one AI request)</button>':'')+'<button class="action-pill-btn" id="discardChapterDraft">Discard uncommitted draft</button>');
     }
     async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false,lightRepair=false) {
       App.isSaving = true;
+      storeChapterDraft(rawReply,mode,playerInput,'Generated chapter awaiting validation.',true);
       updateInputState();
       let parsed = RPGEngine.parseStateResponse(rawReply),verified=null;
       const independent=App.campaign.state.continuity?.independentVerification===true;
@@ -6967,7 +7003,7 @@
         if (!result.ok) return result;
         try {
           if (!result.prose.trim()) throw new Error('Missing chapter prose');
-          if(!independent)result.state=RPGEngine.normalizeNpcPatch(result.state,App.npcs);
+          if(!App.campaign.state.continuity?.enabled)result.state=RPGEngine.recoverChapterMetadata(result.state,result.prose,App.npcs);
           RPGEngine.validatePatch(result.state, App.campaign.state.time.day || 1);
           RPGEngine.validateNpcIdentity(App.npcs,result.state);
           return result;
@@ -7008,7 +7044,7 @@
       const conflicts=[...RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose),...RPGEngine.worldIntegrityConflicts(App.campaign.state,parsed.state,parsed.prose)];
       if(conflicts.length){
         const campaign=App.campaign,token=JSON.stringify([campaign.id,campaign.state,App.npcs]);
-        if(!lightRepair&&App.settings.aiProvider!=='bridge'){
+        if(!manualRepair&&!lightRepair&&App.campaign.state.continuity?.enabled&&App.settings.aiProvider!=='bridge'){
           try{const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
         }
         App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,conflicts.map(c=>c.message||('Established memory: '+c.fact)).join('; '));return false;
@@ -7169,6 +7205,7 @@
       const playerInput = String(rawInput || '').trim();
       if (mode !== 'continue' && !playerInput) return;
 
+      if(mode!=='ooc'&&readChapterDraft()){openSavedChapterImport();return;}
       if (mode === 'ooc') {
         await sendOocQuery(playerInput);
         return;
@@ -7254,6 +7291,8 @@
         App.isSaving = false;
         App.savingPreviewProse = '';
         App.savingPreviewInput = '';
+        const savedDraftKey=draftStorageKey();if(savedDraftKey){try{localStorage.removeItem(savedDraftKey);}catch(_){}}
+        App.continuityDraft=null;
         App.campaign = updatedCampaign;
         App.npcs = nextNpcs;
         App.turns.push({...newTurn,snapshot:RPGEngine.compactCampaignSnapshot(newTurn.snapshot)});
@@ -7484,7 +7523,7 @@
       const parsed = RPGEngine.parseStateResponse(rawReply);
       try {
         if (!parsed.ok || !parsed.prose.trim()) throw new Error(parsed.error || 'Missing opening prose');
-        parsed.state=RPGEngine.normalizeNpcPatch(parsed.state,[]);
+        parsed.state=RPGEngine.recoverChapterMetadata(parsed.state,parsed.prose,[]);
         RPGEngine.validatePatch(parsed.state, 1, true);
       } catch (err) {
         showToast('Opening not saved: ' + err.message, 'error');
@@ -7984,6 +8023,7 @@
         else if (a === 'narrator-qa') openNarratorPlaytest();
         else if (a === 'journal') openCampaignOverview();
         else if (a === 'rulebook') openRulebook();
+        else if (a === 'recover-chapter') openSavedChapterImport();
         else if (a === 'world-ledger') openWorldLedger();
         else if (a === 'character-directory') openCharacterDirectory();
         else if (a === 'tactical') openTacticalModal();
@@ -8043,6 +8083,13 @@
         return;
       }
 
+      if(e.target.id==='recoverExistingChapter'){
+        if(!App.campaign||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
+        const raw=$('recoverRaw').value,mode=$('recoverMode').value,input=$('recoverInput').value.trim();
+        if(!raw.trim()||(mode!=='continue'&&!input)){showToast('Paste the chapter and original player move.','error');return;}
+        if(!['do','say','story','continue'].includes(mode))return;
+        closeModal();await finalizeRawReply(raw,mode,input,true,true);return;
+      }
       if(e.target.id==='repairChapterState'){
         const d=App.continuityDraft;
         if(!d?.metadataOnly||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs])||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
@@ -8054,6 +8101,11 @@
         if(!App.campaign||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs]))return;
         if(!repaired){showToast('State repair did not return valid JSON. Original chapter retained.','error');return;}
         closeModal();await finalizeRawReply(p.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(repaired),d.mode,d.input,true,true);return;
+      }
+      if(e.target.id==='discardChapterDraft'){
+        if(App.isSaving||App.isStreaming)return;
+        if(!window.confirm('Discard this uncommitted chapter? This cannot recover the AI request cost.'))return;
+        const key=draftStorageKey();try{if(key)localStorage.removeItem(key);}catch(_){}App.continuityDraft=null;closeModal();return;
       }
       if(e.target.id==='saveContinuityRepair'){
         const d=App.continuityDraft;
