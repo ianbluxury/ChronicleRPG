@@ -3257,7 +3257,7 @@
           if(!upsertedNpcs.includes(id))upsertedNpcs.push(id);
         };
         applyKnowledge(npcMap,existingNpcs,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events,continuityPolicy(campaignState));
-        advanceNpcRoutines(npcMap,existingNpcs,patch,campaignState,nextState,idAliasMap,touchNpc,events,turnNumber);
+        if(strict)advanceNpcRoutines(npcMap,existingNpcs,patch,campaignState,nextState,idAliasMap,touchNpc,events,turnNumber);
         applyNpcTies(npcMap,patch,sceneIds,idAliasMap,touchNpc,turnNumber,events);
         for (const id of upsertedNpcs) {
           const before=touchedNpcsBefore[id], after=npcMap.get(id);
@@ -3903,7 +3903,7 @@
         validateWorldIntegrity(state,patch,prose);
         const cfg=continuityPolicy(state);
         if(Object.prototype.hasOwnProperty.call(patch,'beliefLedger')||Object.prototype.hasOwnProperty.call(patch,'beliefEvolution')||Object.prototype.hasOwnProperty.call(patch,'informationLedger')||Object.prototype.hasOwnProperty.call(patch,'informationPropagation')||Object.prototype.hasOwnProperty.call(patch,'informationChannels'))throw Error('Continuity: Narrator cannot modify the belief ledger or information ledger directly.');
-        if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');return;}
+        if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');const conflicts=lightweightConflicts(state,npcs,prose);if(conflicts.length)throw Error('Continuity: '+(conflicts[0].message||('Known fact contradicted: '+conflicts[0].fact)));return;}
         const fail=msg=>{throw Error('Continuity: '+msg);};
         if(Object.prototype.hasOwnProperty.call(patch,'continuity')||Object.prototype.hasOwnProperty.call(patch,'powerGrowth')||Object.prototype.hasOwnProperty.call(patch.pc||{},'powerGrowth'))fail('Narrator cannot modify owner-managed facts or power ledger.');
         const audit=patch.continuityEvidence??{};
@@ -4086,12 +4086,68 @@
       }
       // Only literal owner-registered denials with explicit adjacent attribution
       // are repair triggers. Ambiguous speakers and ordinary prose are not gated.
+
+      function durableMemoryEntries(n){
+        return (n.memories||[]).filter(m=>m&&typeof m.text==='string').map(m=>({turn:m.turn||0,text:m.text,kind:m.pinned?'milestone':'memory',pinned:!!m.pinned})).concat((n.intelligence?.knowledge||[]).filter(k=>k&&typeof k.text==='string').map(k=>({turn:k.turn||0,id:k.id,text:k.text,kind:'knowledge',source:k.source,sourceId:k.sourceId||null})));
+      }
+      function recallDurableMemory(n,query='',limit=8500){
+        const entries=durableMemoryEntries(n),stop=new Set('the a an and is are was were to of for from he she his her they them their it this that with as by in on at had has have said says told about what who when where why how will would could can not no then now'.split(' '));
+        const tokenize=s=>[...new Set((String(s||'').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]).filter(w=>w.length>=3&&!stop.has(w)))];
+        const terms=tokenize(query),rank=e=>tokenize(e.text).filter(w=>terms.includes(w)).length;
+        const chronological=entries.slice().sort((a,b)=>a.turn-b.turn);
+        if(JSON.stringify(chronological).length<=limit)return chronological;
+        const chosen=new Set(),out=[];let used=2;
+        const add=e=>{if(chosen.has(e))return;const size=JSON.stringify(e).length+1;if(used+size>limit)return;chosen.add(e);used+=size;out.push(e);};
+        chronological.filter(e=>/^Permanent continuity correction:/i.test(e.text)).forEach(add);
+        chronological.filter(e=>rank(e)>0).sort((a,b)=>rank(b)-rank(a)||Number(b.pinned)-Number(a.pinned)||a.turn-b.turn).forEach(add);
+        chronological.filter(e=>e.pinned||e.kind==='knowledge'&&/\b(reveal|revealed|disclosed|promis|swore|betray|destroyed|murder|secret|agreement|identity|brotherhood|immortal)/i.test(e.text)).forEach(add);
+        chronological.slice(-8).reverse().forEach(add);
+        chronological.filter(e=>e.kind==='knowledge').forEach(add);
+        chronological.forEach(add);
+        return out.sort((a,b)=>a.turn-b.turn);
+      }
+      function memoryRegressionConflicts(state,npcs,prose){
+        const out=[],text=String(prose||'');
+        const esc=s=>String(s).replace(/[.*+?^\u0024{}()|[\]\\]/g,'\\$&');
+        const verbs='(?:said|says|asked|asks|replied|replies|answered|answers|declared|declares|muttered|mutters|whispered|whispers|added|adds|snapped|snarled|growled|insisted|admitted|stated|retorted|exclaimed|hissed|barked|murmured)';
+        const frieza=/\bfrieza\b/i,planet=/(?:planet vegeta|homeworld|our planet|our world|saiyan race|our people)/i;
+        const normalized=s=>String(s).replace(/[*_]/g,'').replace(/[’‘]/g,"'").toLowerCase();
+        const cast=(npcs||[]).filter(n=>n&&n.name);
+        for(const q of text.matchAll(/“([^”\n]+)”|"([^"\n]+)"/g)){
+          const before=text.slice(Math.max(0,q.index-150),q.index),after=text.slice(q.index+q[0].length,q.index+q[0].length+150);
+          const actors=cast.filter(n=>[n.name,...(n.aliases||[])].filter(a=>a&&a.length>=3).some(a=>{
+            const name=esc(a);
+            return new RegExp('\\b'+name+'\\s+'+verbs+'\\s*[:,]?\\s*$','i').test(before)||new RegExp('^\\s*[,—-]?\\s*(?:'+name+'\\s+'+verbs+'|'+verbs+'\\s+'+name+')\\b','i').test(after);
+          }));
+          if(actors.length!==1)continue;
+          const n=actors[0],quote=normalized(q[1]||q[2]),entries=durableMemoryEntries(n);
+          if(/\b(?:used to|back then|before you|before he|i once|i had been|i was told|i've been told|i had thought|still doubt|if you're right|if you're lying|don't believe|not convinced|pretend|lied|lying|play along)\b/.test(quote))continue;
+          const context=text.slice(Math.max(0,q.index-180),q.index+q[0].length+180);
+          if(/\b(?:pretended|feigned|lied|lying deliberately|deliberate lie)\b/i.test(context))continue;
+          const known=entries.find(e=>frieza.test(e.text)&&planet.test(e.text)&&/destroy|murder|fabricat|meteor/i.test(e.text)&&/told|claim|states?|revealed|learned|admitted|murdered/i.test(e.text));
+          const denial=/(?:\b(?:i (?:never|haven't|have not) (?:heard|known|been told)|no one (?:ever )?told me|nobody (?:ever )?told me|you never told me)\b)/.test(quote);
+          const meteor=/(?:\b(?:i (?:still )?think|i (?:still )?believe|i know|it was)\b[^.!?]{0,100}\bmeteor\b|\ba meteor (?:destroyed|hit|killed)\b[^.!?]{0,100}|\b(?:planet vegeta|our homeworld|our planet) (?:was destroyed|was hit) by a meteor\b)/.test(quote);
+          const accepted=entries.find(e=>/planet (?:that )?(?:turned out to have been |was )?murdered|murdered planet|accepted (?:the )?(?:truth|revelation)|(?:admitted|confirmed|knew) (?:that )?frieza (?:had )?destroyed/i.test(e.text));
+          if(known&&((denial&&(frieza.test(quote)||planet.test(quote)||/\bmeteor\b/.test(quote)))||(accepted&&meteor&&planet.test(quote)&&!/\b(?:maybe|perhaps|could|might|if|question)\b/.test(quote)&&!quote.includes('?')))){
+            out.push({type:'memory-regression',actorId:n.id,turn:known.turn,quote:q[1]||q[2],fact:known.text,message:n.name+' already heard this disclosure in chapter '+known.turn+'. Preserve awareness; uncertainty or an explicitly motivated lie is allowed.'});continue;
+          }
+          const m=quote.match(/\b(?:you never told me about|no one (?:ever )?told me about|i(?:'ve| have) never heard of|i(?:'ve| have) never heard about)\s+([^.!?;,]{3,100})/);
+          if(!m||quote.includes('?'))continue;
+          const topic=m[1].trim().replace(/^(?:the |your |my |our |that )/,'');
+          if(topic.length<4||/^(?:it|this|that|anything|such a thing|him|her|them|you)$/.test(topic))continue;
+          const hit=entries.find(e=>/\b(?:told|informed|revealed|explained|disclosed|heard|learned|said|states|claims)\b/i.test(e.text)&&normalized(e.text).includes(topic));
+          if(hit)out.push({type:'memory-regression',actorId:n.id,turn:hit.turn,quote:q[1]||q[2],fact:hit.text,message:n.name+' has an earlier record of this topic (chapter '+hit.turn+').'});
+        }
+        return out;
+      }
+
+
       function lightweightConflicts(state,npcs,prose){
         const cfg=continuityPolicy(state);
-        if(cfg.enabled||!cfg.facts.length)return [];
+        if(cfg.enabled)return [];
         const cast=[{id:'pc',name:state.pc?.name},...npcs].filter(n=>n.name);
         const esc=s=>String(s).replace(/[.*+?^$\u007b\u007d()|[\]\\]/g,'\\$&');
-        const conflicts=[];
+        const conflicts=memoryRegressionConflicts(state,npcs,prose);
         for(const q of continuityQuotes(prose)){
           const before=prose.slice(Math.max(0,q.index-160),q.index),after=prose.slice(q.index+q.text.length+2,q.index+q.text.length+162);
           const speakers=cast.filter(n=>{const name=esc(n.name),verb='(?:said|says|asked|asks|replied|replies|answered|answers|declared|declares|muttered|mutters|whispered|whispers|added|adds)';return new RegExp('\\b'+name+'\\s+'+verb+'\\s*[:,]?\\s*$','i').test(before)||new RegExp('^\\s*[,—-]?\\s*(?:'+name+'\\s+'+verb+'|'+verb+'\\s+'+name+')\\b','i').test(after);});
@@ -4153,7 +4209,7 @@
           '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
-          '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext—show emotion through posture, timing, and sharp dialogue rather than generic summaries.',
+          '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext. The world must feel like its anime: character-driven interactions, genuine humor and tension, distinctive mannerisms, setting-specific vocabulary and power logic. Do not turn everyone into solemn philosophers, exposition machines, or worshipful spectators. Let characters interrupt, joke, disagree, act on their own motives, and keep the player’s exact intended words. Never force canon outcomes or take over protagonist decisions.',
           '- Cinematic Staging: Anchor action and banter in concrete sensory details (lighting, acoustics, wood creaking, aura pressure, crowd reactions) and end each chapter on a crisp, natural live beat.',
           '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
@@ -4191,12 +4247,12 @@
           '- "present" MUST list only the ids of NPCs physically in the scene at the END of the turn. Off-screen changes and names mentioned in dialogue do not make anyone present.',
           '- For public events, list explicit "witnesses" who actually observed it; do not include anyone absent. Off-screen NPCs can act independently, but their knowledge must originate from their own scenes or plausible communication.',
           '- For scheduled world clocks, optionally set dueDay to the absolute campaign day. When a clock is due, narrate plausible consequences and update status only when actually resolved. Do not force the protagonist to participate.',
-          '- Off-screen factions and NPCs have independent goals, preparation, travel, and consequences; do not freeze the world around the protagonist. Ordinary quiet moments need not trigger drama.',
+          '- NPCs have independent motives and initiative in the current story. Only narrate off-screen developments when they have an established, relevant consequence. No mandatory simulation of daily activity or training. Quiet moments need not trigger drama.',
           '- Optional NPC fields: profile {personality,ambition,fear,location,activity}; socialDelta {trust,respect,affection,rivalry,suspicion} signed integers -15 to +15 only for earned changes; training {discipline,xp} 0-100 only after actual practice. Preserve established personality and never treat silence as consent or affection.',
           '- Optional combatProfile {power,speed,technique,defense,perception}, all integers 1-1000 on a consistent campaign-local scale, initially calibrated from established lore. Set pc.combatProfile and encountered combatants when missing; never re-rate opponents to match the player. Existing ratings persist. Use the full scale for meaningful differences.',
-          '- Optional npcRoutines [{npcId,id,kind,days,discipline,dailyXp}] schedule an independent NPC training or rest routine for 1-30 future days. kind=training/rest/cancel; cancel by existing id. Training gains 1-60 XP per eligible day. Do not schedule the player party or invent travel. Existing routines do not restart. The engine advances them on committed day changes; narrative scenes take priority.',
+          strict?'- Optional npcRoutines only in explicitly enabled strict simulation; respect established routines.':'- Lightweight mode: npcRoutines must be []. Do not simulate off-screen training or rest, invent exact coordinates, or track uninvolved characters. NPCs have agency in the story: they may initiate conversations, refuse, propose plans, leave or return when plausible. No micromanagement.',
           '- Optional npcTies [{fromId,toId,source,label,delta,reason}] are directed NPC-to-NPC relationship changes. delta uses the same five social axes, -15 to +15. source=scene for both present or offscreen only when both have explicit matching location and activity updates. No automatic reciprocal feelings or knowledge sharing.',
-          '- Record durable factual knowledge with knowledge [{npcId,id,text,source,sourceId}]. Use stable fact IDs. source=witness only for direct observation; source=communication only for an explicitly narrated transfer from a present NPC who already knows the identical fact; source=self only for an NPC’s own documented activity. No access to other characters’ thoughts or private scenes. Do not confuse belief with confirmed fact.',
+          '- Record every meaningful revelation, promise, decision, relationship milestone or consequential observation as an actor-owned memory and/or durable knowledge. For knowledge [{npcId,id,text,source,sourceId}], use stable distinct fact IDs and preserve the original claim: who said it, what they said, and whether it was merely heard, accepted, disputed or directly witnessed. Use witness for direct observation or hearing the protagonist, communication for an explicit transfer from a present NPC who already knows the identical fact, self for own documented activity. Never overwrite old knowledge when a belief changes; add a new time-qualified entry. No omniscience.',
           '- Assess established power, technique mastery, terrain, readiness, injuries and resource costs; never scale weaker or stronger opponents to the protagonist merely to manufacture suspense.',
           '- Optional techniques [{id,name,kind,energyCost,staminaCost,bonus,duration}] register only already learned abilities (kind strike/guard/evade/form; bonus integer 0-40 percent; form duration 1-20 turns). Do not redefine existing costs or invent powers. techniquePractice [{id,xp}] tracks earned practice (0-60), not idle dialogue.',
           '- Persistent injuries [{id,label,severity,recoverDay}] use severity 1-3 and an absolute recovery day or null. Report injuryRecovery [id] only after actual recovery or treatment; no automatic healing of lasting injuries. Do not give the protagonist injuries that were not narrated.',
@@ -4235,9 +4291,9 @@
             const pinnedMem = (n.memories || []).slice().reverse().find(m => m.pinned);
             const latestMem = (n.memories || []).length ? n.memories[n.memories.length - 1] : null;
             const rawHook = n.memorySummary || (pinnedMem && pinnedMem.text) || (latestMem && latestMem.text) || 'Established NPC.';
-            const hook = strict ? 'Off-scene identity only; private history withheld.' : String(rawHook).replace(/\s+/g, ' ').trim().slice(0, 220);
+            const hook = 'Off-scene identity only; private history withheld. Use own stored memory if they return.';
             const routine=n.intelligence?.routine;
-            const plan=routine?.status==='active'?` | Routine: ${routine.kind} Days ${routine.startDay}-${routine.endDay}${routine.discipline?' ('+routine.discipline+')':''}`:'';
+            const plan=strict&&routine?.status==='active'?` | Routine: ${routine.kind} Days ${routine.startDay}-${routine.endDay}${routine.discipline?' ('+routine.discipline+')':''}`:'';
             return `- ${n.name} (id: ${n.id}) | ${n.role || 'NPC'} | Relation: ${n.relation || 'Neutral'} | History: ${hook}${plan}`;
           });
         const activeLore = matchLorebookEntries(campaignState.lorebook, recentText);
@@ -4256,9 +4312,9 @@
           relation: n.relation,
           agenda: n.agenda || '',
           inParty: n.inParty,
-          intelligence: npcIntelligenceContext(n,[playerInput,locationText].join(' ')),
+          intelligence: strict?npcIntelligenceContext(n,[playerInput,locationText].join(' ')):(()=>{const {knowledge,routine,...profile}=n.intelligence||{};return profile;})(),
           longTermSummary: n.memorySummary || '',
-          memories: strict?selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' ')):lightweightMemories(n,[playerInput,locationText,...recentTurns.slice(-2).map(t=>t.statePatch?.chronicle||'')].join(' '))
+          memories: strict?selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' ')):recallDurableMemory(n,[playerInput,locationText,...recentTurns.slice(-3).map(t=>t.statePatch?.chronicle||'')].join(' '),8500)
         }));
 
         const allowedTurns=new Set(scopedTurns.map(t=>t.turnNumber));
@@ -4455,7 +4511,7 @@
           '- DIALOGUE & SPACING: Begin a new paragraph when the speaker changes. Prefer readable short paragraphs separated by blank lines.',
           '- Weave the protagonist\'s exact spoken words naturally into the scene—NEVER write robotic phrasing like "speaks aloud verbatim" or "says aloud".',
           '- Anti-Repetition: NEVER recycle the same physical descriptors (eye color, "wide carefree grin", "smirk", "sparkling with mischief") across back-to-back chapters. Vary body language, silence, motion, and environmental details.',
-          '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext—show emotion through posture, timing, and sharp dialogue rather than generic summaries.',
+          '- Authentic Character Voices: Write every NPC with their distinct canon cadence, humor, temper, and subtle subtext. The world must feel like its anime: character-driven interactions, genuine humor and tension, distinctive mannerisms, setting-specific vocabulary and power logic. Do not turn everyone into solemn philosophers, exposition machines, or worshipful spectators. Let characters interrupt, joke, disagree, act on their own motives, and keep the player’s exact intended words. Never force canon outcomes or take over protagonist decisions.',
           '- Cinematic Staging: Anchor action and banter in concrete sensory details (lighting, acoustics, wood creaking, aura pressure, crowd reactions) and end each chapter on a crisp, natural live beat.',
           '- Use named canon characters when their location, era and established motives support an encounter. Do not force cameos; original citizens and background characters are appropriate. Add only actual scene participants to present; off-screen characters remain absent.',
           '',
@@ -4526,7 +4582,7 @@
         skillXpNeeded,
         parseStateResponse,
         validatePatch, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
-        npcIntelligenceContext,
+        npcIntelligenceContext, durableMemoryEntries, recallDurableMemory, memoryRegressionConflicts,
         resolveTacticalCheck,
         enforceTacticalCheck,
         resolveFormAction,
@@ -6860,7 +6916,7 @@
         if(!lightRepair&&App.settings.aiProvider!=='bridge'){
           try{const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
         }
-        App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(conflicts.some(c=>c.type==='world-integrity'))openContinuityRepair(rawReply,mode,playerInput,conflicts.filter(c=>c.type==='world-integrity').map(c=>c.message).join('; '));else showToast('Chapter not saved: established memory conflict. Retry your move.','error');return false;
+        App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,conflicts.map(c=>c.message||('Established memory: '+c.fact)).join('; '));return false;
       }
       const nextTurnNumber = (App.campaign.state.turnCount || App.turns.length) + 1;
       const turnId = `${App.campaign.id}-t${nextTurnNumber}-${Date.now()}`;
@@ -7130,34 +7186,8 @@
       }
     }
 
-    async function condenseBloatedNpcMemories() {
-      if (!App.campaign || App.settings.aiProvider === 'bridge') return;
-      for (const npc of App.npcs) {
-        const mems = npc.memories || [];
-        if (mems.length <= 25) continue;
-        const keepRecentCount = 8;
-        const older = mems.slice(0, mems.length - keepRecentCount);
-        const recent = mems.slice(mems.length - keepRecentCount);
-        const pinnedOlder = older.filter(m => m.pinned);
-        const toCondense = older.filter(m => !m.pinned);
-        if (toCondense.length < 8) continue;
-        try {
-          const digestPrompt = [
-            { role: 'system', content: 'Condense this RPG character\'s older memories into a tight 2–3 sentence long-term summary from their POV. Preserve key impressions, facts learned, and relationship shifts. Plain prose only.' },
-            { role: 'user', content: `CHARACTER: ${npc.name}\nPREVIOUS SUMMARY: ${npc.memorySummary || 'None'}\nOLDER MEMORIES:\n` + toCondense.map(m => `T${m.turn}: ${m.text}`).join('\n') }
-          ];
-          const digest = (await streamConfiguredAI({ messages: digestPrompt, signal: null, onToken: null })).trim();
-          if (digest) {
-            const updatedNpc = RPGEngine.deepClone(npc);
-            updatedNpc.memorySummary = digest;
-            updatedNpc.memories = pinnedOlder.concat(recent);
-            await App.db.upsertNpcs(App.campaign.id, [updatedNpc]);
-            npc.memorySummary = updatedNpc.memorySummary;
-            npc.memories = updatedNpc.memories;
-          }
-        } catch (_) {}
-      }
-    }
+    // DEV26: historical memories are never condensed or deleted by a paid model.
+    async function condenseBloatedNpcMemories() { return; }
 
     async function undoLastTurn() {
       if (!App.campaign || !App.turns.length || App.isStreaming || App.isSaving || App.pendingUnsavedTurn) return false;
