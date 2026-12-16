@@ -2526,6 +2526,59 @@
         return patch;
       }
 
+
+      // DEV37: recover fully decoded top-level values only; never guess
+      // missing narrative or state. Both complete members can survive a lost outer brace.
+      function recoverEnvelopeMembers(text){
+        const source=String(text||'').trim().replace(/^\x60\x60\x60(?:json)?\s*/i,'').replace(/\s*\x60\x60\x60$/,'').trim();
+        if(source[0]!=='{')return null;
+        let i=1;const fields=Object.create(null);
+        const ws=()=>{while(i<source.length&&/\s/.test(source[i]))i++;};
+        function stringEnd(start){
+          if(source[start]!=='"')return -1;
+          for(let j=start+1;j<source.length;j++){
+            if(source[j]==='\\'){j++;continue;}
+            if(source[j]==='"')return j+1;
+          }
+          return -1;
+        }
+        function valueEnd(start){
+          if(source[start]==='"')return stringEnd(start);
+          if(source[start]==='{'||source[start]==='['){
+            const stack=[];
+            for(let j=start;j<source.length;j++){
+              const c=source[j];
+              if(c==='"'){const end=stringEnd(j);if(end<0)return -1;j=end-1;continue;}
+              if(c==='{'||c==='[')stack.push(c==='{'?'}':']');
+              else if(c==='}'||c===']'){if(stack.pop()!==c)return -1;if(!stack.length)return j+1;}
+            }
+            return -1;
+          }
+          const m=source.slice(start).match(/^(?:null|true|false|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=\s*[,}])/);
+          return m?start+m[0].length:-1;
+        }
+        while(i<source.length){
+          ws();if(source[i]==='}')break;
+          const ke=stringEnd(i);if(ke<0)break;
+          let key;try{key=JSON.parse(source.slice(i,ke));}catch(_){break;}
+          if(Object.prototype.hasOwnProperty.call(fields,key))return null;
+          i=ke;ws();if(source[i++]!==':')break;ws();
+          const ve=valueEnd(i);if(ve<0)break;
+          try{fields[key]=parseCompleteJson(source.slice(i,ve));}catch(_){break;}
+          i=ve;ws();if(source[i]===','){i++;continue;}break;
+        }
+        const prose=typeof fields.prose==='string'?fields.prose.trim():'';
+        let state=fields.state;
+        if(typeof state==='string'){try{state=parseCompleteJson(state);}catch(_){state=null;}}
+        return {prose,state:state&&typeof state==='object'&&!Array.isArray(state)?state:null,proseComplete:!!prose};
+      }
+      function canRecoverChapter(parsed,finish){
+        if(!parsed?.prose?.trim()||/^\s*(?:\x60\x60\x60(?:json)?\s*)?\{/.test(parsed.prose)&&!parsed.proseComplete)return false;
+        if(['aborted','content_filter','SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CONTENT'].includes(finish))return false;
+        if(['length','provider_error','MAX_TOKENS'].includes(finish))return parsed.proseComplete===true;
+        return true;
+      }
+
       function parseStateResponse(rawText) {
         const text=String(rawText||'');
         const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -2534,19 +2587,22 @@
           if(!object(v)||typeof v.prose!=='string')return null;
           let state=v.state;
           if(typeof state==='string'){try{state=parseCompleteJson(state);}catch(_){return null;}}
-          return object(state)?{ok:true,prose:v.prose.trim(),state,error:null}:null;
+          return object(state)?{ok:true,prose:v.prose.trim(),state,error:null,proseComplete:true}:{ok:false,prose:v.prose.trim(),state:null,error:'Chapter prose is complete; state metadata is missing.',proseComplete:true};
         };
         // Structured envelope, optionally fenced. JSON.parse preserves the prose.
         const whole=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
         if(whole.startsWith('{')){
           try{const result=unwrap(parseCompleteJson(whole));if(result)return result;}catch(_){}
+          const partial=recoverEnvelopeMembers(whole);
+          if(partial?.proseComplete)return {...partial,ok:!!partial.state,error:partial.state?null:'Chapter prose is complete; state metadata is missing or incomplete.'};
+          return {ok:false,prose:'',state:partial?.state||null,proseComplete:false,error:'Provider did not return complete chapter prose.'};
         }
         // Legacy marker (including case, spacing, and markdown variations).
         const marker=text.match(/(?:\*\*)?<{2,3}\s*STATE\s*>{2,3}(?:\*\*)?/i);
         if(marker){
           const prose=text.slice(0,marker.index).trim(),parsed=tryParseJsonTolerant(text.slice(marker.index+marker[0].length));
-          if(parsed.ok&&isState(parsed.data))return {ok:true,prose,state:parsed.data,error:null};
-          return {ok:false,prose,state:null,error:parsed.ok?'State object has no recognized RPG fields.':parsed.error};
+          if(parsed.ok&&isState(parsed.data))return {ok:true,prose,state:parsed.data,error:null,proseComplete:!!prose};
+          return {ok:false,prose,state:null,proseComplete:!!prose,error:parsed.ok?'State object has no recognized RPG fields.':parsed.error};
         }
         // Recover a complete final state object even if the separator was omitted.
         // Only accept a JSON object at the very end, beginning on a separate line.
@@ -2558,7 +2614,7 @@
             const envelope=unwrap(data);if(envelope&&tail.slice(0,start).replace(/[\s`]/g,'').length===0)return envelope;
             if(isState(data)){
               const prose=tail.slice(0,start).replace(/\s*```(?:json)?\s*$/i,'').replace(/\s*(?:STATE(?:\s+JSON)?\s*:)\s*$/i,'').trim();
-              if(prose)return {ok:true,prose,state:data,error:null};
+              if(prose)return {ok:true,prose,state:data,error:null,proseComplete:true};
             }
           }catch(_){}
         }
@@ -4816,7 +4872,7 @@
         portraitKey,
         levelXpNeeded,
         skillXpNeeded,
-        parseStateResponse,
+        parseStateResponse, canRecoverChapter,
         validatePatch, normalizeNpcPatch, recoverChapterMetadata, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
         npcIntelligenceContext, durableMemoryEntries, recallDurableMemory, memoryRegressionConflicts, canonSceneReference,
         resolveTacticalCheck,
@@ -5403,16 +5459,18 @@
       if(!chapterResponse)return {messages,options:{}};
       let host='';try{host=new URL(endpoint).hostname.toLowerCase();}catch(_){}
       const official=host==='api.deepseek.com',routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
-      const structured=official||routed||host==='api.openai.com';
+      // Prose-first marker output avoids forced JSON for DeepSeek narration.
+      const deepseek=official||routed||/deepseek/i.test(String(model||''));
+      const structured=!deepseek&&host==='api.openai.com';
       const stateOnly=chapterResponse==='state-only';
       const contract=stateOnly
         ?'OUTPUT CONTRACT: Return one complete JSON state delta object only. No prose, no envelope, no markdown. Include required time, pc, npcs, present, chronicle fields. Include only evidenced changes, omit unchanged optional fields. Do not invent missing events.'
-        :'OUTPUT CONTRACT: Return one complete JSON object with exactly two top-level fields: "state" (complete mandatory RPG state delta object) and "prose" (complete chapter as a JSON string). Put state first and prose second. Plan the state and prose together. Include all material changes; omit unchanged optional fields. No markdown, no separator, no text outside JSON. Preserve the exact player dialogue and all requested routine activities through the intended stopping point; compress uneventful transitions instead of interrupting the player. Keep prose proportionate to the scene, and do not repeat the input or recount prior chapters. Finish the JSON object.';
+        :deepseek?'OUTPUT CONTRACT: Write the complete chapter as plain prose first, then a separate line exactly <<<STATE>>> and one complete JSON state delta object. No JSON envelope, no markdown fence, no extra commentary. Include all material changes and omit unchanged optional fields. Keep the scene proportionate and preserve exact player dialogue. Finish the state object.':'OUTPUT CONTRACT: Return one complete JSON object with exactly two top-level fields: "prose" (complete chapter as a JSON string) first, then "state" (complete mandatory RPG state delta object). Plan the state and prose together. Include all material changes; omit unchanged optional fields. No markdown, no separator, no text outside JSON. Preserve the exact player dialogue and all requested routine activities through the intended stopping point; compress uneventful transitions instead of interrupting the player. Keep prose proportionate to the scene, and do not repeat the input or recount prior chapters. Finish the JSON object.';
       const cleanSystem=content=>content
         .replace(/TURN OUTPUT PROTOCOL \(follow with 100% precision\):\nReply in exactly two parts:\n\(a\) The chapter as plain prose\.[^\n]*\n\(b\) A line containing exactly <<<STATE>>> followed by ONE valid JSON object describing ONLY what changed this turn:/,'STATE DELTA FIELD REFERENCE (not the response format):')
         .replace(/OPENING OUTPUT PROTOCOL:\n\(a\) Write the opening chapter as plain prose[^\n]*\n\(b\) Follow with a line containing exactly <<<STATE>>> and ONE JSON object defining the full starting state:/,'STARTING STATE FIELD REFERENCE (not the response format):');
       const result=messages.map((m,i)=>{
-        if(i===0&&m.role==='system')return {...m,content:cleanSystem(m.content)+'\n\n'+contract};
+        if(i===0&&m.role==='system')return {...m,content:(deepseek&&!stateOnly?m.content:cleanSystem(m.content))+'\n\n'+contract};
         if(i===messages.length-1&&m.role==='user')return {...m,content:m.content.replace(/\[PROTOCOL REMINDER:[^\]]*\]$/,'').trimEnd()+'\n\n'+contract};
         return m;
       });
@@ -7080,15 +7138,16 @@
       if (App.settings.aiProvider === 'bridge') return null;
       try {
         showToast('Extracting stats for chapter...', 'info');
-        const existingMessages=RPGEngine.buildTurnMessages(App.campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);
+        const strict=App.campaign.state.continuity?.enabled===true;
+        const existingMessages=strict?RPGEngine.buildTurnMessages(App.campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules):null;
         const extractMessages = [
           {
             role: 'system',
-            content: existingMessages[0].content+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
+            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. No currency provenance requirements. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
-            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nReturn the state delta as a single JSON object now. Include time (day, timeOfDay, location; retain unchanged values), pc (only changed fields), npcs (only evidenced updates), present (actual end-of-scene IDs), and chronicle. A proposal or quoted price is NOT a payment or agreement. Do not write or revise the chapter.`
+            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc, quests:(App.campaign.state.quests||[]).filter(q=>q.status==='active') })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nReturn the state delta as a single JSON object now. Include time (day, timeOfDay, location; retain unchanged values), pc (only changed fields), npcs (only evidenced updates), present (actual end-of-scene IDs), and chronicle. A proposal or quoted price is NOT a payment or agreement. Do not write or revise the chapter.`
           }
         ];
         const extractedRaw = await streamConfiguredAI({ messages: extractMessages, signal: null, onToken: null, chapterResponse:'state-only' });
@@ -7152,6 +7211,13 @@
         '<textarea class="text-area" id="recoverRaw" style="min-height:250px;" placeholder="Paste complete generated chapter here"></textarea>'+
         '<button class="action-pill-btn primary" id="recoverExistingChapter">Validate existing chapter (free)</button>');
     }
+    function showChapterRecovery(raw,mode,input,message,metadataOnly=false){
+      const saved=readChapterDraft(),parsed=RPGEngine.parseStateResponse(raw);
+      const recoverable=RPGEngine.canRecoverChapter(parsed,saved?.finish);
+      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:saved?.model||App.lastModelUsed,mode,input,raw,metadataOnly,message};
+      const live=App.settings.aiProvider!=='bridge';
+      openModal('Recover existing chapter', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">'+(recoverable?'Complete prose is available. Repair only the metadata; do not generate a different chapter.':'No complete chapter prose could be recovered. The prior saved chapter is unchanged.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:240px;">'+escapeHtml(raw)+'</textarea>'+(recoverable&&live&&metadataOnly?'<button class="action-pill-btn primary" id="repairChapterState">Repair state only (one AI request)</button>':'')+'<button class="action-pill-btn" id="saveContinuityRepair">Validate existing chapter (free)</button>'+(live?'<button class="action-pill-btn" id="retryRejectedMove">Retry original move (new AI request)</button>':'')+'<button class="action-pill-btn" id="discardChapterDraft">Discard uncommitted draft</button>');
+    }
     function openContinuityRepair(raw,mode,input,message,metadataOnly=false){
       const draftSaved=storeChapterDraft(raw,mode,input,message,metadataOnly,{blocked:true});
       if(App.settings.aiProvider!=='bridge'){
@@ -7159,19 +7225,19 @@
         App.savingPreviewProse='';App.savingPreviewInput='';
         renderStoryFeed();updateInputState();
         const detail=String(message||'Invalid chapter metadata').slice(0,220);
-        setBanner('error',draftSaved?'Chapter not committed: '+detail+' Your previous chapter is safe. Send a move to start a new request; the rejected draft will be archived.':'Chapter recovery failed; browser storage is unavailable. '+detail,'Details',()=>showToast(detail,'error'));
+        const recoverable=RPGEngine.canRecoverChapter(RPGEngine.parseStateResponse(raw),readChapterDraft()?.finish);
+        setBanner('error',draftSaved?'Chapter not committed: '+detail+' Your previous chapter is safe. '+(recoverable?'Recover the saved prose without rewriting the story.':'Recover the draft or retry the original move.'):'Browser storage unavailable. Copy the draft before refreshing. '+detail,'Recover chapter',()=>showChapterRecovery(raw,mode,input,message,metadataOnly));
         return;
       }
-      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw,metadataOnly,message};
-      openModal(metadataOnly?'Chapter preserved — state repair':'Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">'+(draftSaved?'Draft saved on this device. Reopen from the menu after refreshing.':'Browser storage unavailable: copy the entire draft before closing.')+'</div><div class="field-hint">Your generated chapter is retained. Correct its state and validate without regenerating the story. '+(App.campaign.state.continuity?.independentVerification?'Strict mode requires independent review.':'Manual validation makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>'+(metadataOnly&&App.settings.aiProvider!=='bridge'&&!App.campaign.state.continuity?.independentVerification?'<button class="action-pill-btn" id="repairChapterState">Repair state only (one AI request)</button>':'')+'<button class="action-pill-btn" id="discardChapterDraft">Discard uncommitted draft</button>');
+      showChapterRecovery(raw,mode,input,message,metadataOnly);
     }
     async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false,lightRepair=false) {
       App.isSaving = true;
       storeChapterDraft(rawReply,mode,playerInput,'Generated chapter awaiting validation.',true);
       updateInputState();
       let parsed = RPGEngine.parseStateResponse(rawReply),verified=null;App.lastRepairFailure=null;
-      if(!parsed.ok&&App.lastChapterFinish==='length')parsed.error='Provider stopped at its output limit before returning a complete chapter. No new AI request was made.';
-      if(!parsed.ok&&App.lastChapterFinish==='provider_error')parsed.error='Provider interrupted the response before returning complete state.';
+      if(!parsed.ok&&App.lastChapterFinish==='length'&&!parsed.proseComplete)parsed.error='Provider stopped at its output limit before returning complete prose.';
+      if(!parsed.ok&&App.lastChapterFinish==='provider_error'&&!parsed.proseComplete)parsed.error='Provider interrupted the response before returning complete prose.';
       if(!parsed.ok&&App.lastChapterFinish==='content_filter')parsed.error='Provider ended the response before returning a complete chapter.';
       App.lastChapterFinish=null;
       const independent=App.campaign.state.continuity?.independentVerification===true;
@@ -7184,14 +7250,14 @@
           RPGEngine.validateNpcIdentity(App.npcs,result.state);
           return result;
         } catch (err) {
-          return { ok: false, prose: result.prose, state: result.state, error: err.message };
+          return { ...result, ok: false, error: err.message };
         }
       };
       parsed = validate(parsed);
       // A generated chapter is not an instruction for the player to debug JSON.
       // Use at most one metadata extraction for a draft, never regenerate its prose.
       const savedDraft=readChapterDraft();
-      if(!parsed.ok&&!manualRepair&&App.settings.aiProvider!=='bridge'&&parsed.prose.trim()&&!/^\s*(?:```(?:json)?\s*)?\{/.test(parsed.prose)&&!['length','provider_error','aborted','content_filter','SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CONTENT'].includes(savedDraft?.finish)&&!savedDraft?.repairAttempted){
+      if(!parsed.ok&&!manualRepair&&App.settings.aiProvider!=='bridge'&&RPGEngine.canRecoverChapter(parsed,savedDraft?.finish)&&!savedDraft?.repairAttempted){
         const campaign=App.campaign, token=JSON.stringify([campaign.id,campaign.state,App.npcs]), originalModel=App.lastModelUsed;
         // Persist the attempt before contacting a provider, including across reloads.
         if(storeChapterDraft(rawReply,mode,playerInput,parsed.error,true,{repairAttempted:true})){
@@ -7407,6 +7473,7 @@
       if(mode!=='ooc'&&readChapterDraft()){
         const saved=readChapterDraft();
         if(App.settings.aiProvider==='bridge'||!saved.blocked){await resumeSavedChapter();return;}
+        if(saved.mode===mode&&saved.input===playerInput&&RPGEngine.canRecoverChapter(RPGEngine.parseStateResponse(saved.repairRaw||saved.raw),saved.finish)){showChapterRecovery(saved.repairRaw||saved.raw,saved.mode,saved.input,saved.message,!!saved.metadataOnly);return;}
         // A deliberate new send is a new request, not another invisible repair.
         // Never silently overwrite the rejected paid response.
         if(!archiveRejectedDraft()){showToast('Could not archive the rejected chapter. No new AI request was made.','error');return;}
@@ -7469,7 +7536,7 @@
         renderStoryFeed();
         updateInputState();
         $('moveInput').value=playerInput;autoResizeTextarea();
-        if(typeof err.partialResponse==='string'&&err.partialResponse.trim()){storeChapterDraft(err.partialResponse,mode,playerInput,'Interrupted response preserved.',true,{blocked:true,finish:err.name==='AbortError'?'aborted':'provider_error'});}
+        if(typeof err.partialResponse==='string'&&err.partialResponse.trim()){storeChapterDraft(err.partialResponse,mode,playerInput,'Interrupted response preserved.',true,{blocked:true,finish:err.name==='AbortError'?'aborted':'provider_error'});openContinuityRepair(err.partialResponse,mode,playerInput,'Interrupted response preserved.',true);}
         if (err.name === 'AbortError') showToast('Generation stopped.', 'info');
         else showToast('AI request failed: ' + err.message, 'error');
         return;
@@ -8319,13 +8386,20 @@
         const d=App.continuityDraft;
         if(!d?.metadataOnly||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs])||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
         const raw=$('continuityRepairText').value,p=RPGEngine.parseStateResponse(raw);
-        if(!p.prose.trim()){showToast('No chapter prose to repair.','error');return;}
+        if(!RPGEngine.canRecoverChapter(p,readChapterDraft()?.finish)){showToast('No complete chapter prose to repair. Retry the original move instead.','error');return;}
         App.isSaving=true;updateInputState();e.target.disabled=true;
         let repaired=null;
         try{repaired=await autoExtractMissingState(p.prose,d.mode,d.input,d.message,p.state);}finally{App.isSaving=false;updateInputState();e.target.disabled=false;App.lastModelUsed=d.model;}
         if(!App.campaign||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs]))return;
-        if(!repaired){showToast('State repair did not return valid JSON. Original chapter retained.','error');return;}
+        if(!repaired){showToast(App.lastRepairFailure||'State repair failed. Original chapter retained.','error');return;}
         closeModal();await finalizeRawReply(p.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(repaired),d.mode,d.input,true,true);return;
+      }
+      if(e.target.id==='retryRejectedMove'){
+        const d=App.continuityDraft;
+        if(!d||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs])||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
+        if(!window.confirm('Retry this original move with a new AI request? The existing response will be archived.'))return;
+        if(!archiveRejectedDraft()){showToast('Could not archive existing draft. No request made.','error');return;}
+        App.continuityDraft=null;closeModal();await sendTurn(d.mode,d.input);return;
       }
       if(e.target.id==='discardChapterDraft'){
         if(App.isSaving||App.isStreaming)return;
