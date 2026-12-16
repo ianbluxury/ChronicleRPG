@@ -2361,6 +2361,21 @@
         return 40 + 8 * lv;
       }
 
+      // Lossless JSON syntax recovery: never change quoted text or guess missing values.
+      function stripTrailingJsonCommas(text){
+        let quoted=false,escaped=false,out='';
+        for(let i=0;i<text.length;i++){
+          const c=text[i];
+          if(quoted){out+=c;if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c==='"')quoted=false;continue;}
+          if(c==='"'){quoted=true;out+=c;continue;}
+          if(c===','&&/^\s*[}\]]/.test(text.slice(i+1)))continue;
+          out+=c;
+        }
+        return out;
+      }
+      function parseCompleteJson(text){
+        try{return JSON.parse(text);}catch(_){return JSON.parse(stripTrailingJsonCommas(text));}
+      }
       function tryParseJsonTolerant(str) {
         const firstBrace = str.indexOf('{');
         const lastBrace = str.lastIndexOf('}');
@@ -2371,7 +2386,7 @@
         try {
           return { ok: true, data: JSON.parse(candidate), error: null };
         } catch (_) {
-          const cleaned = candidate.replace(/,\s*([}\]])/g, '$1');
+          const cleaned = stripTrailingJsonCommas(candidate);
           try {
             return { ok: true, data: JSON.parse(cleaned), error: null };
           } catch (err) {
@@ -2514,11 +2529,16 @@
         const text=String(rawText||'');
         const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
         const isState=v=>object(v)&&['time','pc','npcs','present','chronicle'].some(k=>Object.prototype.hasOwnProperty.call(v,k));
-        const unwrap=v=>object(v)&&typeof v.prose==='string'&&object(v.state)?{ok:true,prose:v.prose.trim(),state:v.state,error:null}:null;
+        const unwrap=v=>{
+          if(!object(v)||typeof v.prose!=='string')return null;
+          let state=v.state;
+          if(typeof state==='string'){try{state=parseCompleteJson(state);}catch(_){return null;}}
+          return object(state)?{ok:true,prose:v.prose.trim(),state,error:null}:null;
+        };
         // Structured envelope, optionally fenced. JSON.parse preserves the prose.
         const whole=text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
         if(whole.startsWith('{')){
-          try{const result=unwrap(JSON.parse(whole));if(result)return result;}catch(_){}
+          try{const result=unwrap(parseCompleteJson(whole));if(result)return result;}catch(_){}
         }
         // Legacy marker (including case, spacing, and markdown variations).
         const marker=text.match(/(?:\*\*)?<{2,3}\s*STATE\s*>{2,3}(?:\*\*)?/i);
@@ -2533,7 +2553,7 @@
         const starts=[];for(const m of tail.matchAll(/(?:^|\n)[ \t]*(?:```(?:json)?[ \t]*\n[ \t]*)?\{/gi))starts.push(m.index+m[0].lastIndexOf('{'));
         for(const start of starts){
           try{
-            const data=JSON.parse(tail.slice(start));
+            const data=parseCompleteJson(tail.slice(start));
             const envelope=unwrap(data);if(envelope&&tail.slice(0,start).replace(/[\s`]/g,'').length===0)return envelope;
             if(isState(data)){
               const prose=tail.slice(0,start).replace(/\s*```(?:json)?\s*$/i,'').replace(/\s*(?:STATE(?:\s+JSON)?\s*:)\s*$/i,'').trim();
@@ -5336,6 +5356,10 @@
       const routed=host==='openrouter.ai'&&/^deepseek\//i.test(model);
       const structured=official||routed;
       const deepseekModel=/deepseek/i.test(model);
+      if(chapterResponse==='state-only'){
+        const contract='FINAL OUTPUT CONTRACT: Output a single complete JSON state delta object only. No prose, no chapter envelope, no markdown, no marker. Keep all evidenced changes. Include required time, pc, npcs, present, chronicle fields.';
+        return {messages:messages.map((m,i)=>i===0||i===messages.length-1?{...m,content:m.content+'\n\n'+contract}:m),options:{max_tokens:8192,temperature:0.2,...(structured||host==='api.openai.com'?{response_format:{type:'json_object'}}:{})}};
+      }
       const contract='FINAL OUTPUT CONTRACT (overrides all earlier output-format examples): Return a single JSON object with exactly two top-level fields: "state" (the complete state delta object with all mandatory RPG fields) and "prose" (the full chapter as a JSON string). Put state first and prose second. Plan the chapter and its state together; never invent an event for the state or omit a narrated change. JSON only, no Markdown fence, no <<<STATE>>> delimiter, no text outside the object. Keep the chapter at the requested length. Use escaped newlines and quotes in the prose string. Example: {"state":{"time":{"day":1,"timeOfDay":"Morning","location":"Existing location"},"pc":{"hpChange":0,"staminaChange":0,"energyChange":0,"moneyChange":0},"npcs":[],"present":[],"chronicle":"Example only; use actual scene facts."},"prose":"The chapter goes here."}';
       const next=messages.map((m,i)=>{
         if(i===0&&m.role==='system')return {...m,content:m.content+'\n\n'+contract};
@@ -7022,12 +7046,14 @@
             content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nReturn the state delta as a single JSON object now. Include time (day, timeOfDay, location; retain unchanged values), pc (only changed fields), npcs (only evidenced updates), present (actual end-of-scene IDs), and chronicle. A proposal or quoted price is NOT a payment or agreement. Do not write or revise the chapter.`
           }
         ];
-        const extractedRaw = await streamConfiguredAI({ messages: extractMessages, signal: null, onToken: null });
+        const extractedRaw = await streamConfiguredAI({ messages: extractMessages, signal: null, onToken: null, chapterResponse:'state-only' });
         const clean=String(extractedRaw||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
         try{const obj=JSON.parse(clean);if(obj&&typeof obj==='object'&&!Array.isArray(obj))return obj.state||obj;}catch(_){}
         const reparsed = RPGEngine.parseStateResponse('x\n<<<STATE>>>\n' + clean.replace(/<<<\s*STATE\s*>>>/ig, ''));
-        return reparsed.ok ? reparsed.state : null;
+        if(!reparsed.ok)App.lastRepairFailure='State-only response did not contain a complete JSON object.';
+        return reparsed.ok ? (reparsed.state.state||reparsed.state) : null;
       } catch (_) {
+        App.lastRepairFailure='State-only provider request failed.';
         return null;
       }
     }
@@ -7037,7 +7063,7 @@
       const key=draftStorageKey();if(!key)return false;
       const prior=readChapterDraft();
       const same=prior&&prior.mode===mode&&prior.input===input;
-      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,...extra};
+      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,blocked:!!(same&&prior.blocked),repairRaw:same?prior.repairRaw||null:null,...extra};
       return safeStorageSet(key,JSON.stringify(d));
     }
     function readChapterDraft(){
@@ -7050,7 +7076,17 @@
       const d=readChapterDraft();if(!d)return false;
       if(App.settings.aiProvider==='bridge'){openContinuityRepair(d.raw,d.mode,d.input,d.message||'Recovered chapter.',!!d.metadataOnly);return false;}
       App.lastModelUsed=d.model;App.lastChapterFinish=d.finish||null;
-      return await finalizeRawReply(d.raw,d.mode,d.input,false,!!d.repairAttempted);
+      // Older rejected drafts get a free local revalidation on refresh, never an
+      // automatic second paid repair. Keep the original provider response intact.
+      return await finalizeRawReply(d.repairRaw||d.raw,d.mode,d.input,false,!!d.repairAttempted);
+    }
+    function archiveRejectedDraft(){
+      const d=readChapterDraft(),key=draftStorageKey();
+      if(!d||!d.blocked||!key)return false;
+      // Archive first, then release the active draft slot. No gameplay mutation.
+      const archiveKey='chronicle_rpg_rejected_v1:'+d.campaignId+':'+d.turn+':'+Date.now();
+      if(!safeStorageSet(archiveKey,JSON.stringify(d)))return false;
+      return safeStorageSet(key,'null');
     }
     async function openSavedChapterImport(){
       if(!App.campaign||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
@@ -7064,12 +7100,13 @@
         '<button class="action-pill-btn primary" id="recoverExistingChapter">Validate existing chapter (free)</button>');
     }
     function openContinuityRepair(raw,mode,input,message,metadataOnly=false){
-      const draftSaved=storeChapterDraft(raw,mode,input,message,metadataOnly);
+      const draftSaved=storeChapterDraft(raw,mode,input,message,metadataOnly,{blocked:true});
       if(App.settings.aiProvider!=='bridge'){
         App.continuityDraft=null;
         App.savingPreviewProse='';App.savingPreviewInput='';
         renderStoryFeed();updateInputState();
-        setBanner('error',draftSaved?'Chapter preserved — automatic recovery could not safely validate this response. Your last committed chapter is unchanged.':'Chapter recovery could not safely validate this response; browser storage is unavailable.');
+        const detail=String(message||'Invalid chapter metadata').slice(0,220);
+        setBanner('error',draftSaved?'Chapter not committed: '+detail+' Your previous chapter is safe. Send a move to start a new request; the rejected draft will be archived.':'Chapter recovery failed; browser storage is unavailable. '+detail,'Details',()=>showToast(detail,'error'));
         return;
       }
       App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw,metadataOnly,message};
@@ -7079,7 +7116,7 @@
       App.isSaving = true;
       storeChapterDraft(rawReply,mode,playerInput,'Generated chapter awaiting validation.',true);
       updateInputState();
-      let parsed = RPGEngine.parseStateResponse(rawReply),verified=null;
+      let parsed = RPGEngine.parseStateResponse(rawReply),verified=null;App.lastRepairFailure=null;
       if(!parsed.ok&&App.lastChapterFinish==='length')parsed.error='Provider stopped at its output limit before returning a complete chapter. No new AI request was made.';
       if(!parsed.ok&&App.lastChapterFinish==='provider_error')parsed.error='Provider interrupted the response before returning complete state.';
       App.lastChapterFinish=null;
@@ -7106,12 +7143,13 @@
         if(storeChapterDraft(rawReply,mode,playerInput,parsed.error,true,{repairAttempted:true})){
           App.savingPreviewProse=parsed.prose;App.savingPreviewInput=playerInput;App.savingPreviewMode=mode;renderStoryFeed(true);
           let recovered=null;
-          try{recovered=await autoExtractMissingState(parsed.prose,mode,playerInput,parsed.error,parsed.state);}finally{App.lastModelUsed=originalModel;}
+          try{recovered=await autoExtractMissingState(parsed.prose,mode,playerInput,parsed.error,parsed.state);}finally{App.lastModelUsed=originalModel;App.lastChapterFinish=null;}
           if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs])){App.isSaving=false;updateInputState();return false;}
           if(recovered){
             const candidate=validate({ok:true,prose:parsed.prose,state:recovered,error:null});
-            if(candidate.ok){parsed=candidate;rawReply=parsed.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(parsed.state);storeChapterDraft(rawReply,mode,playerInput,'Automatically recovered state awaiting commit.',false,{repairAttempted:true});}
-          }
+            if(candidate.ok){parsed=candidate;rawReply=parsed.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(parsed.state);storeChapterDraft(rawReply,mode,playerInput,'Automatically recovered state awaiting commit.',false,{repairAttempted:true,repairRaw:null});}
+            else {parsed.error='State recovery: '+candidate.error;storeChapterDraft(rawReply,mode,playerInput,parsed.error,true,{repairAttempted:true,repairRaw:parsed.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(candidate.state||recovered)});}
+          } else if(App.lastRepairFailure){parsed.error=App.lastRepairFailure;}
         }
       }
       if(independent&&parsed.ok){
@@ -7307,7 +7345,13 @@
       const playerInput = String(rawInput || '').trim();
       if (mode !== 'continue' && !playerInput) return;
 
-      if(mode!=='ooc'&&readChapterDraft()){await resumeSavedChapter();return;}
+      if(mode!=='ooc'&&readChapterDraft()){
+        const saved=readChapterDraft();
+        if(App.settings.aiProvider==='bridge'||!saved.blocked){await resumeSavedChapter();return;}
+        // A deliberate new send is a new request, not another invisible repair.
+        // Never silently overwrite the rejected paid response.
+        if(!archiveRejectedDraft()){showToast('Could not archive the rejected chapter. No new AI request was made.','error');return;}
+      }
       if (mode === 'ooc') {
         await sendOocQuery(playerInput);
         return;
