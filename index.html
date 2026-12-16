@@ -2461,14 +2461,42 @@
         }
         return p;
       }
-      function validatePatch(patch, currentDay = 1, opening = false) {
+      function validatePatch(patch, currentDay = 1, opening = false, recoverOptional = false) {
         const fail = message => { throw new Error(message); };
         const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
         const str = v => typeof v === 'string' && v.trim().length > 0;
         const num = (v,min,max) => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
+        // Optional narrator annotations are not transaction prerequisites.
+        // Preserve unsupported values in the turn itself; apply only valid fields.
+        const audit=(path,value)=>{if(!recoverOptional)return;const list=Array.isArray(patch.metadataRecovery)?patch.metadataRecovery:(patch.metadataRecovery=[]);list.push({path,value});};
+        const integer=v=>typeof v==='string'&&/^[+-]?\d+$/.test(v.trim())&&Number.isSafeInteger(Number(v))?Number(v):v;
         const check = (v, test, label) => { if (v !== undefined && v !== null && !test(v)) fail('Invalid ' + label); };
+        const optional=(owner,k,test,path)=>{
+          if(owner[k]===undefined)return;
+          if(owner[k]===null&&recoverOptional){delete owner[k];return;}
+          if(owner[k]!=null&&!test(owner[k])){
+            if(!recoverOptional)fail('Invalid '+path);
+            audit(path,owner[k]);delete owner[k];
+          }
+        };
         const arr = (key, validate) => {
           if (patch[key] === undefined) return;
+          if(recoverOptional&&key!=='present'){
+            if(patch[key]===null){delete patch[key];return;}
+            if(!Array.isArray(patch[key])){audit(key,patch[key]);delete patch[key];return;}
+            const accepted=[];
+            for(const [i,entry] of patch[key].entries()){
+              let x=entry;
+              if(obj(x)){
+                x={...x};
+                for(const f of ['xp','level','qty','change','dueDay','energyCost','staminaCost','bonus','duration','severity','recoverDay','days','dailyXp'])if(x[f]!=null)x[f]=integer(x[f]);
+                if(key==='universePractice'&&typeof x.evidence==='string'&&x.evidence.length>240){audit(key+'['+i+'].evidence',x.evidence);x.evidence=x.evidence.slice(0,240);}
+                if(key==='knowledge'&&typeof x.text==='string'&&x.text.length>600){audit(key+'['+i+'].text',x.text);x.text=x.text.slice(0,600);}
+              }
+              if(accepted.length<256&&validate(x))accepted.push(x);else audit(key+'['+i+']',entry);
+            }
+            patch[key]=accepted;return;
+          }
           if (!Array.isArray(patch[key]) || patch[key].length > 256) fail('Invalid ' + key);
           for (const v of patch[key]) if (!validate(v)) fail('Invalid ' + key + ' entry');
         };
@@ -2515,12 +2543,39 @@
         const allowedKeys=(o,keys,test)=>obj(o)&&Object.keys(o).every(k=>keys.includes(k)&&test(o[k]));
         const socialKeys=['trust','respect','affection','rivalry','suspicion'];
         const combatKeys=['power','speed','technique','defense','perception'];
-        check(patch.pc.combatProfile,v=>allowedKeys(v,combatKeys,x=>num(x,1,1000))&&combatKeys.every(k=>Object.prototype.hasOwnProperty.call(v,k)),'protagonist combat profile');
-        for(const n of patch.npcs){
-          check(n.profile,v=>allowedKeys(v,['personality','ambition','fear','location','activity'],x=>str(x)&&x.length<=600),'NPC profile');
-          check(n.socialDelta,v=>allowedKeys(v,socialKeys,x=>num(x,-15,15)),'NPC social delta');
-          check(n.combatProfile,v=>allowedKeys(v,combatKeys,x=>num(x,1,1000))&&combatKeys.every(k=>Object.prototype.hasOwnProperty.call(v,k)),'NPC combat profile');
-          check(n.training,v=>obj(v)&&str(v.discipline)&&v.discipline.length<=120&&num(v.xp,0,100),'NPC training');
+        const combatValid=v=>allowedKeys(v,combatKeys,x=>num(x,1,1000))&&combatKeys.every(k=>Object.prototype.hasOwnProperty.call(v,k));
+        const profileKeys=['personality','ambition','fear','location','activity'];
+        if(recoverOptional){
+          const cleanMap=(owner,key,keys,convert,path)=>{
+            if(!obj(owner[key]))return;
+            const next={};for(const [k,x] of Object.entries(owner[key])){
+              const y=keys.includes(k)?convert(x):undefined;
+              if(y===undefined){audit(path+'.'+k,x);continue;}
+              if(y!==x)audit(path+'.'+k,x);
+              next[k]=y;
+            }
+            if(Object.keys(next).length)owner[key]=next;else delete owner[key];
+          };
+          cleanMap(patch.pc,'combatProfile',combatKeys,x=>num(integer(x),1,1000)?integer(x):undefined,'pc.combatProfile');
+          for(const [i,n] of patch.npcs.entries()){
+            const path='npcs['+i+'] ('+n.name+')';
+            cleanMap(n,'profile',profileKeys,x=>str(x)?x.trim().slice(0,600):undefined,path+'.profile');
+            cleanMap(n,'socialDelta',socialKeys,x=>Number.isSafeInteger(integer(x))?Math.max(-15,Math.min(15,integer(x))):undefined,path+'.socialDelta');
+            cleanMap(n,'combatProfile',combatKeys,x=>num(integer(x),1,1000)?integer(x):undefined,path+'.combatProfile');
+            if(obj(n.training)){
+              const next={...n.training,xp:integer(n.training.xp)};
+              if(str(next.discipline)&&next.discipline.length>120){audit(path+'.training.discipline',next.discipline);next.discipline=next.discipline.slice(0,120);}
+              n.training=next;
+            }
+          }
+        }
+        optional(patch.pc,'combatProfile',combatValid,'protagonist combat profile');
+        for(const [i,n] of patch.npcs.entries()){
+          const path='npcs['+i+'] ('+n.name+')';
+          optional(n,'profile',v=>allowedKeys(v,profileKeys,x=>str(x)&&x.length<=600),path+'.profile');
+          optional(n,'socialDelta',v=>allowedKeys(v,socialKeys,x=>num(x,-15,15)),path+'.socialDelta');
+          optional(n,'combatProfile',combatValid,path+'.combatProfile');
+          optional(n,'training',v=>obj(v)&&str(v.discipline)&&v.discipline.length<=120&&num(v.xp,0,100),path+'.training');
         }
         arr('knowledge',v=>obj(v)&&safeId(v.npcId)&&str(v.id)&&v.id.length<=160&&str(v.text)&&v.text.length<=600&&['witness','communication','self'].includes(v.source)&&(v.source!=='communication'||safeId(v.sourceId)));
         return patch;
@@ -7143,7 +7198,7 @@
         const extractMessages = [
           {
             role: 'system',
-            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. No currency provenance requirements. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
+            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. No currency provenance requirements. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. Optional profile is an object containing ONLY nonempty string personality, ambition, fear, location, activity (each at most 600 characters). Do not include null, extra keys, numeric values or nested objects in profile; omit unknown values. Omit optional NPC annotations unless supported by the chapter. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
@@ -7246,7 +7301,7 @@
         try {
           if (!result.prose.trim()) throw new Error('Missing chapter prose');
           if(!App.campaign.state.continuity?.enabled)result.state=RPGEngine.recoverChapterMetadata(result.state,result.prose,App.npcs);
-          RPGEngine.validatePatch(result.state, App.campaign.state.time.day || 1);
+          RPGEngine.validatePatch(result.state, App.campaign.state.time.day || 1,false,!App.campaign.state.continuity?.enabled);
           RPGEngine.validateNpcIdentity(App.npcs,result.state);
           return result;
         } catch (err) {
@@ -7326,7 +7381,7 @@
           formAction=mode==='do'?RPGEngine.resolveFormAction(App.campaign.state,playerInput):null;
           parsed.state=RPGEngine.enforceTacticalCheck(parsed.state,App.campaign.state,App.npcs,tactical);
           parsed.state=RPGEngine.enforceFormAction(parsed.state,formAction);
-          RPGEngine.validatePatch(parsed.state,App.campaign.state.time.day||1);
+          RPGEngine.validatePatch(parsed.state,App.campaign.state.time.day||1,false,!App.campaign.state.continuity?.enabled);
           RPGEngine.validateNpcIdentity(App.npcs,parsed.state);
           RPGEngine.validateContinuity(App.campaign.state,App.npcs,parsed.state,parsed.prose);}
         } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,e.message);return false;}
@@ -7346,6 +7401,7 @@
       }
 
       if(manualRepair)events.manualContinuityRepair=true;
+      if(parsed.state?.metadataRecovery?.length)events.metadataRecoveryCount=parsed.state.metadataRecovery.length;
       const providerReceipt=readChapterDraft()?.providerReceipt;if(providerReceipt)events.providerReceipt=providerReceipt;
       if(verified)events.narrativeVerification=verified.receipt;
       const newTurn = {
@@ -7814,7 +7870,7 @@
       try {
         if (!parsed.ok || !parsed.prose.trim()) throw new Error(parsed.error || 'Missing opening prose');
         parsed.state=RPGEngine.recoverChapterMetadata(parsed.state,parsed.prose,[]);
-        RPGEngine.validatePatch(parsed.state, 1, true);
+        RPGEngine.validatePatch(parsed.state, 1, true,true);
       } catch (err) {
         showToast('Opening not saved: ' + err.message, 'error');
         await initApp();
