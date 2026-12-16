@@ -4900,20 +4900,20 @@
         {
           // text/plain avoids CORS preflight on Google Apps Script Web Apps
           const body = Object.assign({ action }, !managed&&secret ? { secret } : {}, payload || {});
-          res = await fetch(baseUrl, {
+          try{res = await fetch(baseUrl, {
             method: 'POST',
             headers: managed ? { 'Content-Type':'application/json', 'X-Chronicle-Client':'managed-v1' } : { 'Content-Type': 'text/plain;charset=utf-8' },
             ...(managed?{credentials:'same-origin'}:{}),
             body: JSON.stringify(body)
-          });
+          });}catch(e){if(managed)e.retryableSave=true;throw e;}
         }
-        const text = await res.text();
-        if (!res.ok) throw new Error(`${managed?'Managed Chronicle':'Google Drive'} Backend HTTP ${res.status}: ${text.slice(0, 140)}`);
+        let text;try{text=await res.text();}catch(e){if(managed)e.retryableSave=true;throw e;}
+        if (!res.ok) {const e=Error(`${managed?'Managed Chronicle':'Google Drive'} Backend HTTP ${res.status}: ${text.slice(0, 140)}`);e.retryableSave=managed&&[408,429,500,502,503,504].includes(res.status);throw e;}
         let data;
         try { data = JSON.parse(text); } catch (_) {
           throw new Error(managed?'Managed backend did not return JSON. Refresh and verify your existing Vercel sign-in.':'Apps Script did not return JSON. Make sure deployment access is set to "Anyone".');
         }
-        if (!data.ok) throw new Error(data.error || 'Google Drive Backend error.');
+        if (!data.ok) {const e=Error(data.error || 'Backend error.');e.retryableSave=managed&&data.error==='Database transaction failed; retry or reload.';throw e;}
         return data;
       }
 
@@ -4962,7 +4962,8 @@
           if(managed&&(!capabilities.managedNeon||!capabilities.worldIntegrity||capabilities.protocol!==2||!capabilities.atomicCommit))throw Error('Managed server compatibility check failed; no save attempted.');
           if(row.state.continuity?.enabled&&(capabilities.protocol!==2||capabilities.atomicCommit!==true||capabilities.continuityGuard!==true||(row.state.continuity.facts?.some(f=>f.knownDenials?.length)&&capabilities.knowledgeRegressionGuard!==true)||(row.state.continuity.epistemicAudit===true&&capabilities.epistemicAudit!==true)||(row.state.continuity.independentVerification===true&&capabilities.independentVerification!==true)||(row.state.continuity.beliefEvolution===true&&capabilities.beliefEvolution!==true)||(row.state.continuity.informationPropagation===true&&capabilities.informationPropagation!==true)||(row.state.powerGrowth?.enabled&&capabilities.powerGrowth!==true)))throw Error('Strict continuity requires the version-matched Drive backend. Nothing was written.');
           if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
-            await callGas('commitTurn', { row, npcs, turn });
+            const receipt=await callGas('commitTurn', { row, npcs, turn });
+            if(managed&&(receipt.turnNumber!==turn.turnNumber||(receipt.turnId!=null&&receipt.turnId!==turn.id))){const e=Error('Commit receipt mismatch; reload and verify saved chapter.');e.retryableSave=true;throw e;}
             saveCampaign(row);for(const n of npcs||[])saveNpc(row.id,n);saveTurn(row.id,turn);
             return;
           }
@@ -7067,7 +7068,7 @@
       const key=draftStorageKey();if(!key)return false;
       const prior=readChapterDraft();
       const same=prior&&prior.mode===mode&&prior.input===input;
-      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,blocked:!!(same&&prior.blocked),repairRaw:same?prior.repairRaw||null:null,...extra};
+      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,providerReceipt:same?prior.providerReceipt||null:App.lastProviderReceipt||null,blocked:!!(same&&prior.blocked),repairRaw:same?prior.repairRaw||null:null,pendingCommit:same?prior.pendingCommit||null:null,...extra};
       return safeStorageSet(key,JSON.stringify(d));
     }
     function readChapterDraft(){
@@ -7079,7 +7080,14 @@
       if(!App.campaign||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return false;
       const d=readChapterDraft();if(!d)return false;
       if(App.settings.aiProvider==='bridge'){openContinuityRepair(d.raw,d.mode,d.input,d.message||'Recovered chapter.',!!d.metadataOnly);return false;}
-      App.lastModelUsed=d.model;App.lastChapterFinish=d.finish||null;
+      App.lastModelUsed=d.model;App.lastChapterFinish=d.finish||null;App.lastProviderReceipt=d.providerReceipt||null;
+      if(d.pendingCommit){
+        const p=d.pendingCommit;
+        // Replay the exact prepared transaction; never regenerate or reapply a paid chapter.
+        let valid=false;try{valid=p.row.id===App.campaign.id&&p.turn.turnNumber===App.campaign.state.turnCount+1&&JSON.stringify(RPGEngine.restoreCampaignSnapshot(p.turn.snapshot,App.campaign.state))===JSON.stringify(App.campaign.state);}catch(_){}
+        if(!valid){openContinuityRepair(d.raw,d.mode,d.input,'Prepared save no longer matches the active checkpoint. Reloaded campaign is unchanged.');return false;}
+        return await persistTurnTransaction(p.turn,p.row.state,p.nextNpcs,p.npcs,p.row);
+      }
       // Older rejected drafts get a free local revalidation on refresh, never an
       // automatic second paid repair. Keep the original provider response intact.
       return await finalizeRawReply(d.repairRaw||d.raw,d.mode,d.input,false,!!d.repairAttempted);
@@ -7194,7 +7202,7 @@
         App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,conflicts.map(c=>c.message||('Established memory: '+c.fact)).join('; '));return false;
       }
       const nextTurnNumber = (App.campaign.state.turnCount || App.turns.length) + 1;
-      const turnId = `${App.campaign.id}-t${nextTurnNumber}-${Date.now()}`;
+      const turnId = `${App.campaign.id}-t${nextTurnNumber}-${globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)}`;
 
       let nextState = RPGEngine.deepClone(App.campaign.state);
       let nextNpcs = RPGEngine.deepClone(App.npcs);
@@ -7212,9 +7220,11 @@
           RPGEngine.validateNpcIdentity(App.npcs,parsed.state);
           RPGEngine.validateContinuity(App.campaign.state,App.npcs,parsed.state,parsed.prose);}
         } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,e.message);return false;}
-        const applied = RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
-        if(tactical)applied.events.tactical=tactical;
-        RPGEngine.applyResolvedForm(applied.nextState,formAction,applied.events);
+        let applied;
+        try{applied=RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
+          if(tactical)applied.events.tactical=tactical;
+          RPGEngine.applyResolvedForm(applied.nextState,formAction,applied.events);
+        }catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,'State application: '+e.message);return false;}
         nextState = applied.nextState;
         nextNpcs = applied.nextNpcs;
         upsertedNpcs = applied.upsertedNpcs;
@@ -7226,6 +7236,7 @@
       }
 
       if(manualRepair)events.manualContinuityRepair=true;
+      const providerReceipt=readChapterDraft()?.providerReceipt;if(providerReceipt)events.providerReceipt=providerReceipt;
       if(verified)events.narrativeVerification=verified.receipt;
       const newTurn = {
         id: turnId,
@@ -7423,16 +7434,26 @@
       await finalizeRawReply(rawReply, mode, playerInput);
     }
 
-    async function persistTurnTransaction(newTurn, nextState, nextNpcs, upsertedNpcs) {
+    async function persistTurnTransaction(newTurn, nextState, nextNpcs, upsertedNpcs, preparedRow=null) {
       App.isSaving = true;
       App.savingPreviewProse = newTurn.prose;
       App.savingPreviewInput = newTurn.playerInput;
       App.savingPreviewMode = newTurn.mode;
       renderStoryFeed(true);
+      const updatedCampaign=preparedRow||Object.assign({},App.campaign,{state:nextState});
+      const campaignAtSave=App.campaign, dbAtSave=App.db;
+      const savedDraftKey=draftStorageKey();
+      if(App.db.commitTurn&&newTurn.mode!=='opening'){
+        const previous=readChapterDraft();
+        const raw=previous?.raw||newTurn.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(newTurn.statePatch);
+        storeChapterDraft(raw,newTurn.mode,newTurn.playerInput,'Prepared exact transaction awaiting receipt.',false,{pendingCommit:{row:updatedCampaign,npcs:upsertedNpcs,turn:newTurn,nextNpcs},blocked:false});
+      }
       try {
-        const updatedCampaign = Object.assign({}, App.campaign, { state: nextState });
-        if (App.db.commitTurn) {
-          await App.db.commitTurn(updatedCampaign, upsertedNpcs, newTurn);
+        if (dbAtSave.commitTurn) {
+          // A network error is not proof that the transaction rolled back.
+          // Replay the exact ID/payload once; the server rejects divergent/stale writes.
+          try{await dbAtSave.commitTurn(updatedCampaign,upsertedNpcs,newTurn);}
+          catch(e){if(!e.retryableSave||!managedHosting())throw e;await dbAtSave.commitTurn(updatedCampaign,upsertedNpcs,newTurn);}
         } else {
           // Legacy remote adapters are still sequential; do not claim atomicity.
           await App.db.upsertCampaign(updatedCampaign);
@@ -7443,7 +7464,8 @@
         App.isSaving = false;
         App.savingPreviewProse = '';
         App.savingPreviewInput = '';
-        const savedDraftKey=draftStorageKey();if(savedDraftKey){try{localStorage.removeItem(savedDraftKey);}catch(_){}}
+        if(savedDraftKey){try{localStorage.removeItem(savedDraftKey);}catch(_){}}
+        if(App.campaign!==campaignAtSave||App.db!==dbAtSave){updateInputState();return true;}
         App.continuityDraft=null;
         App.campaign = updatedCampaign;
         App.npcs = nextNpcs;
@@ -7464,6 +7486,7 @@
           nextState,
           nextNpcs,
           upsertedNpcs,
+          preparedRow:updatedCampaign,
           errorMessage: err.message
         };
         showToast('Save failed — chapter kept on screen: ' + err.message, 'error');
@@ -7652,6 +7675,7 @@
       try {
         rawReply = await streamConfiguredAI({
           messages: RPGEngine.buildOpeningMessages(form, App.settings.globalRules),
+          chapterResponse:true,
           signal: App.abortController.signal,
           onToken(accumulated) {
             const visible = stripStreamingStateMarker(accumulated);
@@ -8001,8 +8025,10 @@
         }
         else if (act === 'retry-save' && App.pendingUnsavedTurn && !App.isSaving) {
           const p = App.pendingUnsavedTurn;
-          await persistTurnTransaction(p.turn, p.nextState, p.nextNpcs, p.upsertedNpcs);
+          await persistTurnTransaction(p.turn, p.nextState, p.nextNpcs, p.upsertedNpcs,p.preparedRow||null);
         } else if (act === 'discard-unsaved' && !App.isSaving) {
+          const pending=App.pendingUnsavedTurn;
+          if(pending&&readChapterDraft()){const d=readChapterDraft();storeChapterDraft(d.raw,d.mode,d.input,'Player discarded pending save.',false,{blocked:true,pendingCommit:null});if(!archiveRejectedDraft()){showToast('Could not archive pending chapter. It is still preserved.','error');return;}}
           App.pendingUnsavedTurn = null;
           renderStoryFeed();
           updateInputState();
