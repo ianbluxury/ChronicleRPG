@@ -670,6 +670,112 @@ function continuityPriorNpcs(t,campaignId,snapshot){
   for(const [id,n] of Object.entries(snapshot?.touchedNpcs||{})){if(n)map.set(id,cleanNpc(n));else map.delete(id);}
   return [...map.values()];
 }
+      // World integrity v1: scoped, source-backed canon and conserved tracked cash.
+      // Historical projections are never spendable balances. Unknown is not zero.
+      function worldIntegrityContext(state){
+        const active=state.preset==='one-piece'&&state.creation?.continuity==='canon'&&/before luffy sets sail/i.test(state.creation?.era||'');
+        const conomi=active&&/arlong|conomi|cocoyasi|coco village/i.test(state.time?.location||'');
+        const facts=conomi?[
+          {id:'nezumi-16',text:'Nezumi is the corrupt Marine captain of Branch 16, bribed by Arlong.',source:'https://one-piece.com/character/Nezumi/index.html'},
+          {id:'arlong-bounty',text:'Arlong is a former Sun Pirate; his established East Blue bounty is 20,000,000 berries.',source:'https://one-piece.com/character/Arlong/index.html'},
+          {id:'nami-agreement',text:'Nami was coerced into cartography and agreed to raise 100,000,000 berries to free her village. Approximately eight years of occupation by the original arc. Her personal savings are not Arlong treasury. Bell-mère was killed by Arlong. Do not force future canonical events.',source:'https://one-piece.com/comics/o9/index.html'},
+          {id:'nami-motivation',text:'Nami comes from Cocoyasi and dreams of making a map of the world. Her prior allegiance to Arlong was coerced. Her savings and private motives are not automatically known to others.',source:'https://one-piece.com/story/east_blue/index.html'},
+          {id:'hatchan-history',text:'Hatchan previously belonged to the Sun Pirates; he uses six swords.',source:'https://one-piece.com/character/Hacchan/index.html'},
+          {id:'kuroobi-history',text:'Kuroobi is a former Sun Pirate and an accomplished fish-man karate practitioner; his East Blue bounty is 9,000,000 berries.',source:'https://one-piece.com/character/Kuroobi/index.html'},
+          {id:'conomi-tribute',text:'The original tribute regime demands 100,000 berries for each adult and 50,000 for each child per month. Canon does not establish historical total receipts or treasury.',source:'One Piece manga chapter 78; https://onepiece.fandom.com/wiki/Arlong_Park'}
+        ]:[];
+        return {facts,conomi};
+      }
+      function initialEconomy(state){
+        if(state.economy!==undefined)return JSON.parse(JSON.stringify(state.economy));
+        const receipt=(state.chronicle||[]).find(c=>c.turn===62&&/4,613,000 berries in the strongbox/.test(c.text||'')&&/accounts are not yet reconciled/i.test(c.text||''));
+        if(state.preset==='one-piece'&&state.pc?.name==='King D. Kairo'&&state.turnCount>=62&&receipt){
+          return {version:1,accounts:[{id:'arlong-strongbox',label:'Recovered Arlong Park strongbox',opening:4613000,balance:0},{id:'arlong-other-assets',label:'Other Arlong assets',opening:null,balance:null}],transactions:[{id:'legacy-ch62-strongbox',turn:62,from:'arlong-strongbox',to:'pc',amount:4613000,evidence:receipt.text}],reconciliations:[{id:'arlong-tribute',status:'unreconciled',monthlyAssessment:39000000,monthsProjected:96,projectedGross:3744000000,actualReceipts:null,expenses:null,otherAssets:null,knownCashRecovered:4613000,assessmentEvidence:{turn:46,adults:330,children:120,adultRate:100000,childRate:50000},historicalReports:[{turn:45,source:'Cabaji',reportedTwoMonthCommission:1140000,reportedFraction:0.1,impliedBaseIfAccurate:11400000,status:'testimony; basis and completeness unverified'}]}]};
+        }
+        return {version:1,accounts:[],transactions:[],reconciliations:[]};
+      }
+      function resolveEconomy(state,patch,prose,turn){
+        const fail=m=>{throw Error('Continuity: Economy: '+m);};
+        if(Object.prototype.hasOwnProperty.call(patch,'economy')||Object.prototype.hasOwnProperty.call(patch,'worldIntegrity'))fail('Owner-managed state cannot be overwritten.');
+        const ledger=initialEconomy(state);
+        if(ledger.version!==1||!Array.isArray(ledger.accounts)||!Array.isArray(ledger.transactions)||!Array.isArray(ledger.reconciliations))fail('Invalid persistent ledger.');
+        const transfers=patch.economicTransfers??[];
+        if(!Array.isArray(transfers)||transfers.length>32)fail('Invalid transfers.');
+        const amountOk=n=>Number.isSafeInteger(n)&&n>0;
+        const ids=new Set(ledger.transactions.map(t=>t.id));
+        const accounts=new Map(ledger.accounts.map(a=>[a.id,a]));
+        if(accounts.size!==ledger.accounts.length||ledger.accounts.some(a=>!a||typeof a.id!=='string'||a.id==='pc'||!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(a.id)||(a.balance!==null&&(!Number.isSafeInteger(a.balance)||a.balance<0))))fail('Invalid tracked account.');
+        const playerDelta=patch.pc?.moneyChange??0;
+        let pcBalance=state.pc?.money??0,delta=0;
+        for(const t of transfers){
+          if(!t||typeof t.id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(t.id)||ids.has(t.id)||t.from===t.to||!amountOk(t.amount)||typeof t.evidence!=='string'||t.evidence.length<8||t.evidence.length>1200||!String(prose||'').includes(t.evidence))fail('Invalid or duplicate transfer; exact chapter evidence required.');
+          const from=t.from==='pc'?null:accounts.get(t.from),to=t.to==='pc'?null:accounts.get(t.to);
+          if((t.from!=='pc'&&!from)||(t.to!=='pc'&&!to))fail('Unknown account.');
+          if((from&&(!Number.isSafeInteger(from.balance)||from.balance<t.amount))||(t.from==='pc'&&pcBalance<t.amount))fail('Insufficient or unverified source balance.');
+          if(to&&!Number.isSafeInteger(to.balance))fail('Destination balance is unverified.');
+          if(to&&!Number.isSafeInteger(to.balance+t.amount))fail('Balance overflow.');
+          if(from)from.balance-=t.amount;else{pcBalance-=t.amount;delta-=t.amount;}
+          if(to)to.balance+=t.amount;else{pcBalance+=t.amount;delta+=t.amount;}
+          if(!Number.isSafeInteger(pcBalance)||pcBalance<0)fail('Invalid protagonist balance.');
+          ids.add(t.id);ledger.transactions.push({id:t.id,turn,from:t.from,to:t.to,amount:t.amount,evidence:t.evidence});
+        }
+        if(transfers.length&&delta!==playerDelta)fail('Protagonist delta must equal net tracked cash transfers.');
+        if(!Number.isSafeInteger(playerDelta)||!Number.isSafeInteger((state.pc?.money??0)+playerDelta)||(state.pc?.money??0)+playerDelta<0)fail('Invalid protagonist cash delta.');
+        // Recovered cash and an unreconciled source must not mint another payout.
+        const protectedArlong=ledger.reconciliations.some(x=>x.id==='arlong-tribute'&&x.status==='unreconciled');
+        if(protectedArlong&&playerDelta>0&&!transfers.length){
+          const narrative=String(prose||'')+' '+String(patch.chronicle||'');
+          const atPark=/arlong park/i.test(state.time?.location||'');
+          const sourceClaim=/strongbox|tribute|treasury|hidden (?:cash|reserve|fortune)|(?:account|ledger).{0,25}(?:cash|berries|money|balance)|arlong.s (?:cash|money|fortune|assets|reserves)/i.test(narrative);
+          if(atPark||sourceClaim)fail('Arlong cash requires a verified funded account; projection and already recovered cash are not funds.');
+        }
+        return ledger;
+      }
+      // Reconcile confirmed records only; this is an owner operation, never a narrator patch.
+      function reconcileHistoricalCash(state,id,record){
+        const fail=m=>{throw Error('Economy reconciliation: '+m);};
+        const ledger=initialEconomy(state),r=ledger.reconciliations.find(x=>x.id===id);
+        if(!r||r.status!=='unreconciled')fail('No outstanding reconciliation.');
+        const fields=['actualReceipts','consumedExpenses','noncashAssetCost','otherOutflows'];
+        if(!record||fields.some(k=>!Number.isSafeInteger(record[k])||record[k]<0)||typeof record.source!=='string'||record.source.trim().length<12||record.source.length>1200)fail('Confirmed amounts and a supporting record are required.');
+        const total=record.consumedExpenses+record.noncashAssetCost+record.otherOutflows+r.knownCashRecovered;
+        if(!Number.isSafeInteger(total)||total>record.actualReceipts)fail('Outflows and recovered cash exceed receipts.');
+        const remaining=record.actualReceipts-total;
+        const account=ledger.accounts.find(a=>a.id==='arlong-other-assets');
+        if(id!=='arlong-tribute'||!account||account.balance!==null)fail('Expected unreconciled account is unavailable.');
+        Object.assign(r,{status:'reconciled',actualReceipts:record.actualReceipts,expenses:record.consumedExpenses,otherAssets:record.noncashAssetCost,otherOutflows:record.otherOutflows,unspentCash:remaining,source:record.source.trim()});
+        account.opening=remaining;account.balance=remaining;
+        return ledger;
+      }
+      function validateWorldIntegrity(state,patch,prose){
+        const ctx=worldIntegrityContext(state);
+        if(ctx.conomi){
+          const text=String(prose||'')+' '+String(patch.chronicle||'');
+          const failures=[
+            [/\b(?:Captain|Marine Captain)\s+Verrick\b/i,'Use Captain Nezumi of Branch 16, not a substitute.'],
+            [/\bPisco\s+(?:the\s+)?(?:accountant|clerk|treasurer)\b/i,'Do not invent a named Arlong accountant.'],
+            [/\bNezumi\b.{0,45}\b(?:17th|15th|18th|19th|20th|seventeenth|fifteenth)\s+(?:Marine\s+)?Branch\b/i,'Nezumi commands Branch 16.'],
+            [/\b(?:ten|10)\s+years?\s+(?:of\s+)?(?:Arlong.s\s+)?(?:occupation|forced cartography|tribute)\b/i,'Use the established approximately eight-year occupation.'],
+            [/\bHatchan\b.{0,100}\bnever\s+(?:served|sailed)\s+(?:under|with)\s+(?:another|anyone|the Sun Pirates)\b/i,'Preserve Hatchan’s former Sun Pirates service.']
+          ];
+          for(const [pattern,reason] of failures)if(pattern.test(text))throw Error('Continuity: Canon: '+reason);
+          for(const n of patch.npcs||[])if(/\bCaptain Verrick\b/i.test(n.name||''))throw Error('Continuity: Canon: Use the established Marine captain.');
+        }
+        return resolveEconomy(state,patch,prose,(state.turnCount||0)+1);
+      }
+      function worldIntegrityConflicts(state,patch,prose){try{validateWorldIntegrity(state,patch,prose);return [];}catch(e){return [{type:'world-integrity',message:String(e.message||e)}];}}
+      function worldIntegrityPrompt(state){
+        const ctx=worldIntegrityContext(state),ledger=initialEconomy(state);
+        return ['=== ENGINE WORLD INTEGRITY ===','Source-backed baseline is narrator reference only, not actor knowledge. Committed campaign divergences override baseline; do not preplay later canon. Where facts are unknown, use neutral description, not invented names, financial histories, institutions or exact numbers.',...(ctx.facts.length?[JSON.stringify(ctx.facts)]:[]),'The following ledger is authoritative for tracked accounts. A null balance means unknown, not empty and not spendable. Assessments/projections are not actual historical receipts. Never invent missing receipts, expenses, hidden cash or duplicate recovered money. Only reveal legitimately discovered evidence; no private NPC knowledge leaks.',JSON.stringify({...ledger,transactions:ledger.transactions.slice(-12)}),'If a tracked cash transfer is actually narrated, emit economicTransfers [{id,from,to,amount,evidence}] using existing funded account IDs or pc, exact evidence substring, positive integer amount, and pc.moneyChange equal to net cash flow. Otherwise omit economicTransfers. Do not emit economy or worldIntegrity. Untracked ordinary legacy purchases/rewards remain subject to the normal rules. Never award unreconciled Arlong assets.'];
+      }
+
+
+function verifyWorldIntegrityCommit(old,r,u){
+  const expected=validateWorldIntegrity(old.state,u.statePatch,u.prose);
+  const shouldPersist=expected.accounts.length||expected.transactions.length||old.state.economy!==undefined;
+  need(stable(r.state.economy)===stable(shouldPersist?expected:undefined),'World integrity: tracked cash ledger mismatch');
+  need(r.state.pc.money===(old.state.pc.money??0)+(u.statePatch.pc.moneyChange??0),'World integrity: protagonist cash mismatch');
+}
 function verifyContinuityCommit(t,old,r,n,u){
   need(stable(r.state.continuity)===stable(old.state.continuity),'Continuity policy cannot change during a turn');
   const cfg=continuityPolicy(old.state);
@@ -728,7 +834,7 @@ function planCommit(t,b,now,fp){
   const ids=new Set();for(const x of n){need(obj(x)&&key(x.id)&&typeof x.name==='string'&&x.name.trim()&&!ids.has(x.id),'Invalid/duplicate NPC');ids.add(x.id);}
   const old=value(t.App_Campaigns,r.id),prior=value(t.App_Turns,u.id);
   if(prior){need(prior.campaign_id===r.id&&prior.protocolFingerprint===fp,'Turn ID conflict');need(old?.state?.turnCount===u.turnNumber,'Campaign advanced; reload');return {duplicate:true,writes:[]};}
-  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');need(r.state.beliefLedger===undefined&&u.events?.beliefChanges===undefined&&r.state.informationLedger===undefined&&u.events?.informationChanges===undefined,'Opening cannot seed a belief or information ledger');if(u.statePatch!==null)validatePatch(u.statePatch,1,true);}
+  if(u.mode==='opening'){need(!old&&u.turnNumber===1&&u.snapshot===null,'Opening must create campaign');need(r.state.beliefLedger===undefined&&u.events?.beliefChanges===undefined&&r.state.informationLedger===undefined&&u.events?.informationChanges===undefined,'Opening cannot seed a belief or information ledger');need(r.state.economy===undefined,'Opening cannot seed tracked cash ledger');if(u.statePatch!==null){validatePatch(u.statePatch,1,true);need(!Object.prototype.hasOwnProperty.call(u.statePatch,'economy')&&!Object.prototype.hasOwnProperty.call(u.statePatch,'worldIntegrity'),'Opening cannot set owner-managed world integrity state');}}
   else{
     need(old&&old.state.turnCount+1===u.turnNumber,'Stale campaign; reload');
     need(old.world===r.world,'World cannot change');
@@ -738,6 +844,7 @@ function planCommit(t,b,now,fp){
     const touched=u.snapshot.touchedNpcs;need(obj(touched),'Missing NPC snapshot');
     need(Object.keys(touched).length===ids.size&&Object.keys(touched).every(id=>ids.has(id)),'NPC snapshot mismatch');
     for(const id of ids)need(stable(cleanNpc(value(t.App_Characters,r.id+'::'+id)))===stable(cleanNpc(touched[id])),'NPC snapshot changed; reload');
+    verifyWorldIntegrityCommit(old,r,u);
     verifyContinuityCommit(t,old,r,n,u);
   }
   for(const {value:x} of t.App_Turns.values())need(x.campaign_id!==r.id||x.turnNumber!==u.turnNumber,'Turn number already exists');
