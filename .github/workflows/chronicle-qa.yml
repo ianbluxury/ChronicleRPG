@@ -1,7 +1,7 @@
 name: Chronicle development QA
 on:
   push:
-    branches: ['development/chronicle-2.0', 'development/continuity-guard-dev23']
+    branches: ['development/**']
   workflow_dispatch:
 permissions:
   contents: read
