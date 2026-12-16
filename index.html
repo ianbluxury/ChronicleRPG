@@ -2341,7 +2341,7 @@
         if (!obj(patch.time) || !num(patch.time.day,opening ? 1 : currentDay,100000) || !str(patch.time.timeOfDay) || !str(patch.time.location)) fail('Invalid or missing timeline');
         if (!obj(patch.pc)) fail('Missing protagonist state');
         for (const key of ['hpChange','staminaChange','energyChange']) check(patch.pc[key],v=>num(v,-1000000000,1000000000),'pc.'+key);
-        check(patch.pc.moneyChange,v=>num(v,-Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER),'pc.moneyChange');
+        check(patch.pc.moneyChange,v=>num(v,-1000000000,1000000000),'pc.moneyChange');
         for (const key of ['level','maxHp','maxStamina','maxEnergy']) check(patch.pc[key],v=>num(v,1,1000000),'pc.'+key);
         for (const key of ['money','abilityPoints','attributePoints']) check(patch.pc[key],v=>num(v,0,1000000000),'pc.'+key);
         check(patch.pc.statusEffects,v=>Array.isArray(v)&&v.every(str),'statusEffects');
@@ -2865,7 +2865,7 @@
         if(state.economy!==undefined)return deepClone(state.economy);
         const receipt=(state.chronicle||[]).find(c=>c.turn===62&&/4,613,000 berries in the strongbox/.test(c.text||'')&&/accounts are not yet reconciled/i.test(c.text||''));
         if(state.preset==='one-piece'&&state.pc?.name==='King D. Kairo'&&state.turnCount>=62&&receipt){
-          return {version:1,accounts:[{id:'arlong-strongbox',label:'Recovered Arlong Park strongbox',opening:4613000,balance:0},{id:'arlong-other-assets',label:'Other Arlong assets',opening:null,balance:null}],transactions:[{id:'legacy-ch62-strongbox',turn:62,from:'arlong-strongbox',to:'pc',amount:4613000,evidence:receipt.text}],reconciliations:[{id:'arlong-tribute',status:'unreconciled',monthlyAssessment:39000000,monthsProjected:96,projectedGross:3744000000,actualReceipts:null,expenses:null,otherAssets:null,knownCashRecovered:4613000}]};
+          return {version:1,accounts:[{id:'arlong-strongbox',label:'Recovered Arlong Park strongbox',opening:4613000,balance:0},{id:'arlong-other-assets',label:'Other Arlong assets',opening:null,balance:null}],transactions:[{id:'legacy-ch62-strongbox',turn:62,from:'arlong-strongbox',to:'pc',amount:4613000,evidence:receipt.text}],reconciliations:[{id:'arlong-tribute',status:'unreconciled',monthlyAssessment:39000000,monthsProjected:96,projectedGross:3744000000,actualReceipts:null,expenses:null,otherAssets:null,knownCashRecovered:4613000,assessmentEvidence:{turn:46,adults:330,children:120,adultRate:100000,childRate:50000},historicalReports:[{turn:45,source:'Cabaji',reportedTwoMonthCommission:1140000,reportedFraction:0.1,impliedBaseIfAccurate:11400000,status:'testimony; basis and completeness unverified'}]}]};
         }
         return {version:1,accounts:[],transactions:[],reconciliations:[]};
       }
@@ -2899,7 +2899,9 @@
         const protectedArlong=ledger.reconciliations.some(x=>x.id==='arlong-tribute'&&x.status==='unreconciled');
         if(protectedArlong&&playerDelta>0&&!transfers.length){
           const narrative=String(prose||'')+' '+String(patch.chronicle||'');
-          if(/arlong|strongbox|tribute|treasury|hidden (?:cash|reserve|fortune)|(?:account|ledger).{0,25}(?:cash|berries|money|balance)/i.test(narrative))fail('Arlong cash requires a verified funded account; projection and already recovered cash are not funds.');
+          const atPark=/arlong park/i.test(state.time?.location||'');
+          const sourceClaim=/strongbox|tribute|treasury|hidden (?:cash|reserve|fortune)|(?:account|ledger).{0,25}(?:cash|berries|money|balance)|arlong.s (?:cash|money|fortune|assets|reserves)/i.test(narrative);
+          if(atPark||sourceClaim)fail('Arlong cash requires a verified funded account; projection and already recovered cash are not funds.');
         }
         return ledger;
       }
@@ -2921,7 +2923,7 @@
       }
       function worldIntegrityPrompt(state){
         const ctx=worldIntegrityContext(state),ledger=initialEconomy(state);
-        return ['=== ENGINE WORLD INTEGRITY ===','Source-backed baseline is narrator reference only, not actor knowledge. Committed campaign divergences override baseline; do not preplay later canon. Where facts are unknown, use neutral description, not invented names, financial histories, institutions or exact numbers.',...(ctx.facts.length?[JSON.stringify(ctx.facts)]:[]),'The following ledger is authoritative for tracked accounts. A null balance means unknown, not empty and not spendable. Assessments/projections are not actual historical receipts. Never invent missing receipts, expenses, hidden cash or duplicate recovered money. Only reveal legitimately discovered evidence; no private NPC knowledge leaks.',JSON.stringify(ledger),'If a tracked cash transfer is actually narrated, emit economicTransfers [{id,from,to,amount,evidence}] using existing funded account IDs or pc, exact evidence substring, positive integer amount, and pc.moneyChange equal to net cash flow. Otherwise omit economicTransfers. Do not emit economy or worldIntegrity. Untracked ordinary legacy purchases/rewards remain subject to the normal rules. Never award unreconciled Arlong assets.'];
+        return ['=== ENGINE WORLD INTEGRITY ===','Source-backed baseline is narrator reference only, not actor knowledge. Committed campaign divergences override baseline; do not preplay later canon. Where facts are unknown, use neutral description, not invented names, financial histories, institutions or exact numbers.',...(ctx.facts.length?[JSON.stringify(ctx.facts)]:[]),'The following ledger is authoritative for tracked accounts. A null balance means unknown, not empty and not spendable. Assessments/projections are not actual historical receipts. Never invent missing receipts, expenses, hidden cash or duplicate recovered money. Only reveal legitimately discovered evidence; no private NPC knowledge leaks.',JSON.stringify({...ledger,transactions:ledger.transactions.slice(-12)}),'If a tracked cash transfer is actually narrated, emit economicTransfers [{id,from,to,amount,evidence}] using existing funded account IDs or pc, exact evidence substring, positive integer amount, and pc.moneyChange equal to net cash flow. Otherwise omit economicTransfers. Do not emit economy or worldIntegrity. Untracked ordinary legacy purchases/rewards remain subject to the normal rules. Never award unreconciled Arlong assets.'];
       }
 
       function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
