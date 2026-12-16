@@ -4633,8 +4633,14 @@
     /* =========================================================================
        STORAGE ADAPTERS (Google Drive Apps Script, Supabase, Local Preview)
        ========================================================================= */
-    function createGoogleDriveClient(webAppUrl, secret) {
-      const baseUrl = webAppUrl.trim();
+    // Preserve the stored storageMode and all narrator credentials. On this
+    // private deployment, the former Drive selection now uses the managed API.
+    function managedHosting(){
+      const h=window.location.hostname;
+      return window.location.protocol==='https:'&&(h==='chronicle-rpg-personal-preview.vercel.app'||/^chronicle-rpg-personal-preview-[a-z0-9]+-chat-gpt-1385\.vercel\.app$/.test(h));
+    }
+    function createGoogleDriveClient(webAppUrl, secret, managed=managedHosting()) {
+      const baseUrl = managed ? '/api/chronicle' : webAppUrl.trim();
       const campaigns=new Map(),npcCache=new Map(),turnCache=new Map(),portraitCache=new Map();
       const clone=v=>JSON.parse(JSON.stringify(v));
       const saveCampaign=r=>campaigns.set(r.id,clone(r.state));
@@ -4647,18 +4653,19 @@
         let res;
         {
           // text/plain avoids CORS preflight on Google Apps Script Web Apps
-          const body = Object.assign({ action }, secret ? { secret } : {}, payload || {});
+          const body = Object.assign({ action }, !managed&&secret ? { secret } : {}, payload || {});
           res = await fetch(baseUrl, {
             method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            headers: managed ? { 'Content-Type':'application/json', 'X-Chronicle-Client':'managed-v1' } : { 'Content-Type': 'text/plain;charset=utf-8' },
+            ...(managed?{credentials:'same-origin'}:{}),
             body: JSON.stringify(body)
           });
         }
         const text = await res.text();
-        if (!res.ok) throw new Error(`Google Drive Backend HTTP ${res.status}: ${text.slice(0, 140)}`);
+        if (!res.ok) throw new Error(`${managed?'Managed Chronicle':'Google Drive'} Backend HTTP ${res.status}: ${text.slice(0, 140)}`);
         let data;
         try { data = JSON.parse(text); } catch (_) {
-          throw new Error('Apps Script did not return JSON. Make sure deployment access is set to "Anyone".');
+          throw new Error(managed?'Managed backend did not return JSON. Refresh and verify your existing Vercel sign-in.':'Apps Script did not return JSON. Make sure deployment access is set to "Anyone".');
         }
         if (!data.ok) throw new Error(data.error || 'Google Drive Backend error.');
         return data;
@@ -4666,7 +4673,7 @@
 
       return {
         isRemote: true,
-        backendLabel: 'Google Drive',
+        backendLabel: managed ? 'Chronicle Cloud · Neon' : 'Google Drive',
         async restoreCopy(backup,newId){
           const cap=await callGas('ping');if(cap.protocol!==2||cap.restoreCopy!==true)throw Error('Restore requires upgraded Drive protocol. Nothing was changed.');
           if(JSON.stringify({action:'restoreCopy',secret,backup,newId}).length>1900000)throw Error('Backup exceeds the atomic cloud request limit. Keep the file; use a smaller test backup or local mode.');
@@ -4676,6 +4683,17 @@
           const cap=await callGas('ping');
           if(cap.protocol===2&&cap.consistentLoad===true){
             const d=await callGas('getBundle',{campaignId});
+            if(managed){
+              if(!cap.pagedBundle||typeof d.bundleToken!=='string')throw Error('Managed bundle protocol mismatch.');
+              let cursor=d.nextAfter,pages=0;
+              while(cursor!==null&&cursor!==undefined){
+                if(++pages>10000)throw Error('Campaign history page limit exceeded.');
+                const page=await callGas('getBundlePage',{campaignId,afterTurn:cursor,bundleToken:d.bundleToken});
+                if(page.bundleToken!==d.bundleToken||!Array.isArray(page.turns)||!page.turns.length||page.turns[0].turnNumber<=cursor||(page.nextAfter!=null&&page.nextAfter<=cursor))throw Error('History changed during load; refresh.');
+                d.turns.push(...page.turns);cursor=page.nextAfter;
+              }
+              if(d.turns.length!==d.campaign.state.turnCount||d.turns.some((t,i)=>t.turnNumber!==i+1))throw Error('Incomplete campaign history; no partial save loaded.');
+            }
             saveCampaign(d.campaign);
             for(const n of d.npcs||[])saveNpc(campaignId,n);
             for(const t of d.turns||[])saveTurn(campaignId,t);
@@ -4695,6 +4713,7 @@
         },
         async commitTurn(row, npcs, turn) {
           const capabilities = await callGas('ping');
+          if(managed&&(!capabilities.managedNeon||!capabilities.worldIntegrity||capabilities.protocol!==2||!capabilities.atomicCommit))throw Error('Managed server compatibility check failed; no save attempted.');
           if(row.state.continuity?.enabled&&(capabilities.protocol!==2||capabilities.atomicCommit!==true||capabilities.continuityGuard!==true||(row.state.continuity.facts?.some(f=>f.knownDenials?.length)&&capabilities.knowledgeRegressionGuard!==true)||(row.state.continuity.epistemicAudit===true&&capabilities.epistemicAudit!==true)||(row.state.continuity.independentVerification===true&&capabilities.independentVerification!==true)||(row.state.continuity.beliefEvolution===true&&capabilities.beliefEvolution!==true)||(row.state.continuity.informationPropagation===true&&capabilities.informationPropagation!==true)||(row.state.powerGrowth?.enabled&&capabilities.powerGrowth!==true)))throw Error('Strict continuity requires the version-matched Drive backend. Nothing was written.');
           if (capabilities.protocol === 2 && capabilities.atomicCommit === true) {
             await callGas('commitTurn', { row, npcs, turn });
@@ -5403,13 +5422,13 @@
     }
 
     function sameStorageConnection(a,b){
-      const key=s=>s.storageMode==='gdrive'&&s.appsScriptUrl?JSON.stringify(['gdrive',s.appsScriptUrl.trim(),s.appsScriptSecret||'']):s.storageMode==='supabase'&&s.supabaseUrl&&s.supabaseAnonKey?JSON.stringify(['supabase',s.supabaseUrl.trim(),s.supabaseAnonKey]):'local';
+      const key=s=>s.storageMode==='gdrive'&&managedHosting()?'managed-neon':s.storageMode==='gdrive'&&s.appsScriptUrl?JSON.stringify(['gdrive',s.appsScriptUrl.trim(),s.appsScriptSecret||'']):s.storageMode==='supabase'&&s.supabaseUrl&&s.supabaseAnonKey?JSON.stringify(['supabase',s.supabaseUrl.trim(),s.supabaseAnonKey]):'local';
       return key(a)===key(b);
     }
 
     function getDb() {
       const s = App.settings;
-      if (s.storageMode === 'gdrive' && s.appsScriptUrl) {
+      if (s.storageMode === 'gdrive' && (managedHosting() || s.appsScriptUrl)) {
         return createGoogleDriveClient(s.appsScriptUrl, s.appsScriptSecret);
       }
       if (s.storageMode === 'supabase' && s.supabaseUrl && s.supabaseAnonKey) {
@@ -6325,7 +6344,7 @@
             <span style="color:var(--gold)">&rsaquo;</span>
           </button>
           <button class="menu-btn" data-menu-action="settings">
-            <span>Google Drive, AI Provider &amp; Rules</span>
+            <span>Storage, AI Provider &amp; Rules</span>
             <span style="color:var(--text-secondary)">&rsaquo;</span>
           </button>
             <button class="menu-btn" data-menu-action="tactical">Tactical exchange</button>
@@ -6386,7 +6405,7 @@
           <span class="stat-chip ${driveSaved ? 'pos' : 'gold'}">Apps Script URL: ${driveSaved ? 'Saved &#10003;' : 'Not set'}</span>
           <span class="stat-chip ${aiSaved ? 'pos' : 'neg'}">AI (${escapeHtml(s.aiProvider)}): ${aiSaved ? 'Ready &#10003;' : 'Key missing'}</span>
         </div>
-          <div class="field-hint">Settings stay on this browser. Export preferences without credentials; re-enter API keys and the Drive URL on another device. Do not upload private configuration or save files.</div>
+          <div class="field-hint">Settings stay on this browser. Export preferences without credentials. ${managedHosting()?'Storage is connected automatically on this private deployment; your narrator settings are unchanged.':'Re-enter credentials on another device.'} Do not upload private configuration or save files.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="action-pill-btn" id="copyConfigBtn" style="padding:5px 12px;font-size:12px;">Copy Safe Preferences</button>
           <button class="action-pill-btn" id="pasteConfigBtn" style="padding:5px 12px;font-size:12px;">Import Config String</button>
@@ -6398,21 +6417,21 @@
         <div class="field-group">
           <label class="field-label" for="setStorageMode">Database Backend</label>
           <select class="select-input" id="setStorageMode">
-            <option value="gdrive" ${s.storageMode === 'gdrive' ? 'selected' : ''}>Google Drive (Apps Script — $0, Live Sheet &amp; Doc Sync)</option>
+            <option value="gdrive" ${s.storageMode === 'gdrive' ? 'selected' : ''}>${managedHosting()?'Chronicle Cloud — Managed Neon (no manual deployment)':'Google Drive (legacy Apps Script)'}</option>
             <option value="supabase" ${s.storageMode === 'supabase' ? 'selected' : ''}>Supabase (Free Tier PostgreSQL)</option>
             <option value="local" ${s.storageMode === 'local' ? 'selected' : ''}>Local Browser Storage Only</option>
           </select>
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="setAppsScriptUrl">Google Apps Script Web App URL</label>
-          <input class="text-input" id="setAppsScriptUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(s.appsScriptUrl)}" />
-          <div class="field-hint">Paste the deployed Web App URL from your Google Sheet (Extensions &rarr; Apps Script).</div>
+          <label class="field-label" for="setAppsScriptUrl">${managedHosting()?'Archived legacy connection (unused)':'Google Apps Script Web App URL'}</label>
+          <input class="text-input" id="setAppsScriptUrl" ${managedHosting()?'readonly':''} type="url" placeholder="https://script.google.com/macros/s/.../exec" value="${escapeHtml(s.appsScriptUrl)}" />
+          <div class="field-hint">${managedHosting()?'Your existing campaigns are managed on Neon. The legacy URL is retained for rollback only; no setup is required.':'Paste the deployed Web App URL from your Google Sheet.'}</div>
         </div>
 
         <div class="field-group">
           <label class="field-label" for="setAppsScriptSecret">Apps Script Secret (Optional)</label>
-          <input class="text-input" id="setAppsScriptSecret" type="password" placeholder="Optional passphrase" value="${escapeHtml(s.appsScriptSecret)}" />
+          <input class="text-input" id="setAppsScriptSecret" ${managedHosting()?'readonly':''} type="password" placeholder="Optional passphrase" value="${escapeHtml(s.appsScriptSecret)}" />
         </div>
 
         <div class="field-group">
@@ -6716,7 +6735,7 @@
 
     function updateConnectionBanner() {
       const s = App.settings;
-      if (s.storageMode === 'gdrive' && !s.appsScriptUrl) {
+      if (s.storageMode === 'gdrive' && !managedHosting() && !s.appsScriptUrl) {
         setBanner('warn', 'Using local storage until a Google Apps Script URL is configured.', 'Setup Drive', openSettingsModal);
       } else if (s.storageMode === 'supabase' && (!s.supabaseUrl || !s.supabaseAnonKey)) {
         setBanner('warn', 'Supabase selected — add your URL & Anon Key in Settings.', 'Settings', openSettingsModal);
@@ -7970,10 +7989,10 @@
         try {
           if (mode === 'gdrive') {
             const url = $('setAppsScriptUrl').value.trim();
-            if (!url) throw new Error('Paste your Google Apps Script Web App URL first.');
+            if (!managedHosting()&&!url) throw new Error('Paste your Google Apps Script Web App URL first.');
             const c = createGoogleDriveClient(url, $('setAppsScriptSecret').value.trim());
             const res = await c.testConnection();
-            showToast(`Connected to Google Sheet "${res.sheetName}"!`, 'success');
+            showToast(managedHosting()?'Connected to Chronicle Cloud · Neon!':`Connected to Google Sheet "${res.sheetName}"!`, 'success');
           } else if (mode === 'supabase') {
             const c = createSupabaseClient($('setSupaUrl').value.trim(), $('setSupaKey').value.trim());
             await c.testConnection();
