@@ -5372,40 +5372,52 @@
       });
       return {messages:result,options:{...(structured?{response_format:{type:'json_object'}}:{}),...(stateOnly?{temperature:0.2}:{})}};
     }
+    // Shared provider transport. Decode across chunk boundaries, including a final
+    // event without a newline. Never display or persist reasoning text as prose.
+    async function consumeProviderStream(res,consume){
+      const type=res.headers?.get('content-type')||'';
+      if(type.includes('application/json')&&!type.includes('event-stream')){
+        consume(await res.json());return;
+      }
+      const reader=res.body.getReader(),decoder=new TextDecoder('utf-8');
+      let buffer='',pending='';
+      const line=raw=>{
+        const trimmed=raw.trim();
+        if(!trimmed){pending='';return;}
+        if(!trimmed.startsWith('data:'))return;
+        const payload=trimmed.slice(5).trim();if(!payload||payload==='[DONE]'){pending='';return;}
+        const joined=pending?pending+'\n'+payload:payload;
+        let obj;try{obj=JSON.parse(joined);}catch(_){
+          // Some providers split a JSON event into multiple data lines.
+          // A new standalone event must not be swallowed by an invalid prior event.
+          try{obj=JSON.parse(payload);}catch(_){pending=joined;return;}
+        }
+        pending='';consume(obj);
+      };
+      try{
+        while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const lines=buffer.split('\n');buffer=lines.pop()||'';for(const l of lines)line(l);}
+        buffer+=decoder.decode();if(buffer.trim())for(const l of buffer.split('\n'))line(l);
+        if(pending)throw Error('Incomplete provider event');
+      }finally{try{reader.releaseLock?.();}catch(_){}}
+    }
     async function streamOpenAICompatible({ endpoint, apiKey, model, extraHeaders, messages, signal, onToken, chapterResponse=false }) {
       const config=chapterRequestConfig(endpoint,model,messages,chapterResponse);
       if(chapterResponse){App.lastChapterFinish=null;App.lastProviderReceipt=null;}
-      const res = await fetch(endpoint, {
-        method:'POST',
-        headers:Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+apiKey},extraHeaders||{}),
-        body:JSON.stringify({model,messages:config.messages,stream:true,temperature:0.85,...config.options}),
-        signal
-      });
-      if(!res.ok){
-        let msg='API HTTP '+res.status;try{const e=await res.json();if(e.error?.message)msg=e.error.message;}catch(_){}
-        throw Error(msg);
-      }
-      const reader=res.body.getReader(),decoder=new TextDecoder('utf-8');
-      let buffer='',fullText='',finish=null,streamError=null,usage=null;
-      const consume=line=>{
-        const trimmed=line.trim();if(!trimmed.startsWith('data:'))return;
-        const payload=trimmed.slice(5).trim();if(!payload||payload==='[DONE]')return;
-        let parsed;try{parsed=JSON.parse(payload);}catch(_){return;}
-        if(parsed.error){streamError=String(parsed.error.message||'Provider stream error');return;}
+      const res=await fetch(endpoint,{method:'POST',headers:Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+apiKey},extraHeaders||{}),body:JSON.stringify({model,messages:config.messages,stream:true,temperature:0.85,...config.options}),signal});
+      if(!res.ok){let msg='API HTTP '+res.status;try{const e=await res.json();if(e.error?.message)msg=e.error.message;}catch(_){}throw Error(msg);}
+      let fullText='',finish=null,streamError=null,usage=null,aborted=false;
+      try{await consumeProviderStream(res,parsed=>{
+        if(parsed.error){streamError='provider_error';return;}
         if(parsed.usage&&typeof parsed.usage==='object')usage=parsed.usage;
         const choice=parsed.choices?.[0];if(choice?.finish_reason)finish=choice.finish_reason;
-        const delta=choice?.delta?.content;
-        if(typeof delta==='string'&&delta){fullText+=delta;if(onToken)onToken(fullText);}
-      };
-      while(true){
-        const {done,value}=await reader.read();
-        if(done)break;
-        buffer+=decoder.decode(value,{stream:true});
-        const lines=buffer.split('\n');buffer=lines.pop()||'';for(const line of lines)consume(line);
+        const delta=choice?.delta?.content??choice?.message?.content;
+        if(typeof delta==='string'&&delta){fullText+=delta;onToken?.(fullText);}
+      });}catch(e){streamError='provider_error';aborted=e.name==='AbortError'||!!signal?.aborted;}
+      if(chapterResponse){
+        App.lastChapterFinish=aborted?'aborted':streamError?'provider_error':finish;
+        App.lastProviderReceipt={model,finish:App.lastChapterFinish,requestId:res.headers?.get('x-request-id')||null,provider:res.headers?.get('x-ou-provider')||null,usage:usage?{prompt_tokens:usage.prompt_tokens??null,completion_tokens:usage.completion_tokens??null,reasoning_tokens:usage.completion_tokens_details?.reasoning_tokens??null,cost:usage.cost??null}:null};
       }
-      buffer+=decoder.decode();if(buffer.trim())for(const line of buffer.split('\n'))consume(line);
-      if(chapterResponse){App.lastChapterFinish=streamError?'provider_error':finish;App.lastProviderReceipt={model,finish:App.lastChapterFinish,requestId:res.headers?.get('x-request-id')||null,provider:res.headers?.get('x-ou-provider')||null,usage:usage?{prompt_tokens:usage.prompt_tokens??null,completion_tokens:usage.completion_tokens??null,reasoning_tokens:usage.completion_tokens_details?.reasoning_tokens??null,cost:usage.cost??null}:null};}
-      if(streamError&&!fullText.trim()){const err=Error('Provider interrupted generation');err.partialResponse=fullText;throw err;}
+      if(aborted||streamError&&!fullText.trim()){const err=Error(aborted?'Generation stopped.':'Provider interrupted generation.');if(aborted)err.name='AbortError';err.partialResponse=fullText;throw err;}
       return fullText;
     }
 
@@ -5432,7 +5444,8 @@
       return [pref].concat(GEMINI_MODEL_LADDER);
     }
 
-    async function streamGeminiSingle({ apiKey, modelId, messages, signal, onToken }) {
+    async function streamGeminiSingle({ apiKey, modelId, messages, signal, onToken, chapterResponse=false }) {
+      if(chapterResponse){App.lastChapterFinish=null;App.lastProviderReceipt=null;messages=chapterRequestConfig('',modelId,messages,chapterResponse).messages;}
       const sysMsg = messages.find(m => m.role === 'system');
       const isLite = /lite|3\.6/i.test(modelId);
       const sysText = sysMsg ? (isLite ? sysMsg.content + LITE_PROSE_BOOST : sysMsg.content) : '';
@@ -5444,7 +5457,7 @@
         }));
 
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`;
-      const genConfig = {}; // Provider/model output policy; no Chronicle-imposed cap.
+      const genConfig = chapterResponse?{responseMimeType:'application/json'}:{}; // Provider/model output policy; no Chronicle-imposed cap.
       if (!/^gemini-(3\.8|4)/i.test(modelId)) {
         genConfig.temperature = 0.85;
       }
@@ -5473,38 +5486,18 @@
         throw err;
       }
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      let fullText = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(payload);
-            const parts = parsed.candidates?.[0]?.content?.parts || [];
-            for (const p of parts) {
-              if (p.text) {
-                fullText += p.text;
-                if (onToken) onToken(fullText);
-              }
-            }
-          } catch (_) {}
-        }
-      }
-      if (!fullText.trim()) {
-        const err = new Error(`Empty response from ${modelId}`);
-        err.httpStatus = 500;
-        throw err;
+      let fullText='',finish=null,usage=null,failed=false,aborted=false;
+      try{await consumeProviderStream(res,parsed=>{
+        if(parsed.error){failed=true;return;}
+        if(parsed.usageMetadata)usage=parsed.usageMetadata;
+        const candidate=parsed.candidates?.[0];if(candidate?.finishReason)finish=candidate.finishReason;
+        for(const part of candidate?.content?.parts||[]){if(typeof part.text==='string'&&!part.thought){fullText+=part.text;onToken?.(fullText);}}
+      });}catch(e){failed=true;aborted=e.name==='AbortError'||!!signal?.aborted;}
+      const normalized=aborted?'aborted':failed?'provider_error':finish==='MAX_TOKENS'?'length':finish==='STOP'?'stop':finish;
+      if(chapterResponse){App.lastChapterFinish=normalized;App.lastProviderReceipt={model:modelId,finish:normalized,requestId:res.headers?.get('x-request-id')||null,provider:'gemini',usage:usage?{prompt_tokens:usage.promptTokenCount??null,completion_tokens:usage.candidatesTokenCount??null,reasoning_tokens:usage.thoughtsTokenCount??null,cost:null}:null};}
+      if(aborted||!fullText.trim()){
+        const err=Error(aborted?'Generation stopped.':'Provider returned no chapter text.');
+        if(aborted)err.name='AbortError';err.partialResponse=fullText;err.acceptedGeneration=true;throw err;
       }
       return fullText;
     }
@@ -5530,21 +5523,21 @@
       return `${m}: ${txt.slice(0, 60)}`;
     }
 
-    async function streamGemini({ apiKey, model, messages, signal, onToken, onFallback }) {
+    async function streamGemini({ apiKey, model, messages, signal, onToken, onFallback, chapterResponse=false }) {
       const ladder = getGeminiFallbackOrder(model);
       const failures = [];
 
       for (let i = 0; i < ladder.length; i++) {
         const modelId = ladder[i];
         try {
-          const result = await streamGeminiSingle({ apiKey, modelId, messages, signal, onToken });
+          const result = await streamGeminiSingle({ apiKey, modelId, messages, signal, onToken, chapterResponse });
           if (typeof App !== 'undefined') App.lastModelUsed = shortModelName(modelId);
           if (i > 0 && typeof showToast === 'function') {
             showToast(`Narrated with ${shortModelName(modelId)}`, 'info');
           }
           return result;
         } catch (err) {
-          if (err.name === 'AbortError') throw err;
+          if (err.name === 'AbortError'||err.acceptedGeneration||!err.httpStatus) throw err;
           if (err.httpStatus === 401 || err.httpStatus === 403) throw err;
           failures.push(summarizeGeminiError(modelId, err.message));
           const nextModel = ladder[i + 1];
@@ -5564,7 +5557,7 @@
       const s = App.settings;
       if (s.aiProvider === 'gemini') {
         if (!s.geminiKey) throw new Error('Enter your free Google AI Studio (Gemini) API key in Settings.');
-        return await streamGemini({ apiKey: s.geminiKey, model: modelOverride || s.geminiModel || 'auto', messages, signal, onToken });
+        return await streamGemini({ apiKey: s.geminiKey, model: modelOverride || s.geminiModel || 'auto', messages, signal, onToken, chapterResponse });
       }
       if (s.aiProvider === 'openrouter') {
         if (!s.openrouterKey) throw new Error('Enter your OpenRouter API key in Settings.');
@@ -7149,7 +7142,7 @@
       // A generated chapter is not an instruction for the player to debug JSON.
       // Use at most one metadata extraction for a draft, never regenerate its prose.
       const savedDraft=readChapterDraft();
-      if(!parsed.ok&&!manualRepair&&App.settings.aiProvider!=='bridge'&&parsed.prose.trim()&&!/^\s*(?:```(?:json)?\s*)?\{/.test(parsed.prose)&&!['length','provider_error'].includes(savedDraft?.finish)&&!savedDraft?.repairAttempted){
+      if(!parsed.ok&&!manualRepair&&App.settings.aiProvider!=='bridge'&&parsed.prose.trim()&&!/^\s*(?:```(?:json)?\s*)?\{/.test(parsed.prose)&&!['length','provider_error','aborted'].includes(savedDraft?.finish)&&!savedDraft?.repairAttempted){
         const campaign=App.campaign, token=JSON.stringify([campaign.id,campaign.state,App.npcs]), originalModel=App.lastModelUsed;
         // Persist the attempt before contacting a provider, including across reloads.
         if(storeChapterDraft(rawReply,mode,playerInput,parsed.error,true,{repairAttempted:true})){
@@ -7424,6 +7417,8 @@
         App.abortController = null;
         renderStoryFeed();
         updateInputState();
+        $('moveInput').value=playerInput;autoResizeTextarea();
+        if(typeof err.partialResponse==='string'&&err.partialResponse.trim()){storeChapterDraft(err.partialResponse,mode,playerInput,'Interrupted response preserved.',true,{blocked:true,finish:err.name==='AbortError'?'aborted':'provider_error'});}
         if (err.name === 'AbortError') showToast('Generation stopped.', 'info');
         else showToast('AI request failed: ' + err.message, 'error');
         return;
