@@ -2411,51 +2411,28 @@
         };
       }
 
-      function isPartialNameMatch(shortName, longName) {
-        const a = normalizeKey(shortName);
-        const b = normalizeKey(longName);
-        if (!a || !b || a.length < 3 || b.length < 3) return false;
-        if (a === b) return true;
-        const bWords = b.split(' ');
-        if (bWords.some(w => w.startsWith(a) || (a.startsWith(w) && w.length >= 3))) return true;
-        if (b.startsWith(a)) return true;
-        return false;
-      }
-
+      // Distinct IDs denote distinct people. Never infer identity from a name prefix.
       function matchNpc(incoming, existingNpcs) {
-        const incId = incoming.id ? slugify(incoming.id) : '';
-        const incName = normalizeKey(incoming.name);
-
-        if (incId) {
-          const byId = existingNpcs.find(n => slugify(n.id) === incId);
-          if (byId) return byId;
+        if(incoming.id)return existingNpcs.find(n=>n.id===slugify(incoming.id))||null;
+        const name=normalizeKey(incoming.name);
+        if(!name)return null;
+        const matches=existingNpcs.filter(n=>normalizeKey(n.name)===name||normalizeKey(n.id)===name||(n.aliases||[]).some(a=>normalizeKey(a)===name));
+        return matches.length===1?matches[0]:null;
+      }
+      function validateNpcIdentity(existingNpcs,patch){
+        const known=new Map(existingNpcs.map(n=>[n.id,n])),seen=new Set();
+        for(const n of patch.npcs||[]){
+          const id=slugify(n.id);
+          if(seen.has(id))throw Error('NPC identity: duplicate ID '+id);
+          seen.add(id);
+          const previous=known.get(id);
+          if(!previous)continue;
+          const name=normalizeKey(n.name);
+          if(name===normalizeKey(previous.name)||(previous.aliases||[]).some(a=>normalizeKey(a)===name))continue;
+          if(typeof n.renameFrom==='string'&&normalizeKey(n.renameFrom)===normalizeKey(previous.name))continue;
+          throw Error('NPC identity: '+id+' belongs to '+previous.name+', not '+n.name+'. Use a distinct ID or an explicit identity reveal.');
         }
-        if (incName) {
-          const byExactName = existingNpcs.find(n => normalizeKey(n.name) === incName);
-          if (byExactName) return byExactName;
-        }
-        if (incName || incId) {
-          const byAlias = existingNpcs.find(n =>
-            (n.aliases || []).some(al =>
-              (incName && normalizeKey(al) === incName) ||
-              (incId && slugify(al) === incId)
-            )
-          );
-          if (byAlias) return byAlias;
-        }
-        if (incName) {
-          const candidates = existingNpcs.filter(n =>
-            isPartialNameMatch(incName, n.name) ||
-            isPartialNameMatch(n.name, incName) ||
-            (n.aliases || []).some(al => isPartialNameMatch(incName, al) || isPartialNameMatch(al, incName))
-          );
-          if (candidates.length === 1) return candidates[0];
-          if (candidates.length > 1) {
-            const strong = candidates.find(n => normalizeKey(n.name).startsWith(incName));
-            if (strong) return strong;
-          }
-        }
-        return null;
+        return patch;
       }
 
       function memoryTokens(input){
@@ -2870,6 +2847,7 @@
       }
 
       function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
+        validateNpcIdentity(existingNpcs,patch);
         validateContinuity(campaignState,existingNpcs,patch,proseText);
         const strict=continuityPolicy(campaignState).enabled;
         const nextState = deepClone(campaignState);
@@ -3067,22 +3045,15 @@
                 touchedNpcsBefore[matched.id] = orig ? deepClone(orig) : null;
               }
               idAliasMap[rawIncId] = matched.id;
-              if (incNpc.name) idAliasMap[slugify(incNpc.name)] = matched.id;
 
               matched.aliases = Array.isArray(matched.aliases) ? matched.aliases : [];
-              const incomingName = incNpc.name ? String(incNpc.name).trim() : '';
-              if (incomingName && normalizeKey(incomingName) !== normalizeKey(matched.name)) {
-                if (incomingName.length > matched.name.length && isPartialNameMatch(matched.name, incomingName)) {
-                  if (!matched.aliases.some(a => normalizeKey(a) === normalizeKey(matched.name))) {
-                    matched.aliases.push(matched.name);
-                  }
-                  matched.name = incomingName;
-                } else if (!matched.aliases.some(a => normalizeKey(a) === normalizeKey(incomingName))) {
-                  matched.aliases.push(incomingName);
-                }
-              }
-              if (rawIncId && rawIncId !== matched.id && !matched.aliases.includes(rawIncId)) {
-                matched.aliases.push(rawIncId);
+              const incomingName = String(incNpc.name || matched.name).trim();
+              if (normalizeKey(incomingName)!==normalizeKey(matched.name) &&
+                  typeof incNpc.renameFrom==='string' && normalizeKey(incNpc.renameFrom)===normalizeKey(matched.name)) {
+                const oldName=matched.name;
+                matched.aliases=matched.aliases.filter(a=>normalizeKey(a)!==normalizeKey(incomingName));
+                if(!matched.aliases.some(a=>normalizeKey(a)===normalizeKey(oldName)))matched.aliases.push(oldName);
+                matched.name=incomingName;
               }
 
               if (incNpc.role) matched.role = String(incNpc.role);
@@ -3366,6 +3337,7 @@
         };
 
         const npcs = [];
+        validateNpcIdentity([],p);
         if (Array.isArray(p.npcs)) {
           for (const n of p.npcs) {
             if (!n || (!n.name && !n.id)) continue;
@@ -4111,7 +4083,7 @@
           '- Set "pinMemory": true ONLY for true arc milestones (joining a guild, major vows, secrets revealed, life-saving rescues, romance milestones, or decisive fights).',
           '- Set "publicEvent" ONLY for notable public events visible to the room (keep null for quiet/private exchanges).',
           '- Every character who speaks or acts MUST appear in "npcs" (even if "memory": null) with their current status/health/relation/agenda.',
-          '- Known characters MUST reuse their exact existing "id".',
+          '- NPC IDENTITY: Known characters MUST reuse their exact existing id and established name. Distinct people need distinct IDs even if names or roles overlap. Never use a captain or group name as a subordinate ID. Include all distinct physical scene participants in present. Only for a genuine name reveal by the same person include renameFrom with their exact previous display name. Do not generate aliases from wording variations or ID strings.',
           '- "present" MUST list only the ids of NPCs physically in the scene at the END of the turn. Off-screen changes and names mentioned in dialogue do not make anyone present.',
           '- For public events, list explicit "witnesses" who actually observed it; do not include anyone absent. Off-screen NPCs can act independently, but their knowledge must originate from their own scenes or plausible communication.',
           '- For scheduled world clocks, optionally set dueDay to the absolute campaign day. When a clock is due, narrate plausible consequences and update status only when actually resolved. Do not force the protagonist to participate.',
@@ -4136,7 +4108,7 @@
         const atMentions = extractAtMentions(playerInput);
         const mentionedIds = new Set();
         for (const m of atMentions) {
-          const found = matchNpc({ id: slugify(m), name: m }, npcs);
+          const found = matchNpc({ id: slugify(m) }, npcs)||matchNpc({name:m},npcs);
           if (found) mentionedIds.add(found.id);
         }
         const roleStopWords = new Set(['crew', 'pirate', 'pirates', 'mage', 'guild', 'captain', 'member', 'chief', 'first', 'mate', 'hunters', 'division', 'fodder', 'veteran', 'driver', 'shepherd', 'target', 'master', 'class', 'magic', 'partner', 'spirit', 'slayer', 'script', 'over', 'take', 'road', 'coastal', 'chef', 'quartermaster', 'navigator', 'shipwright', 'receptionist', 'black', 'tide', 'fairy', 'tail']);
@@ -4457,7 +4429,7 @@
         applyResolvedForm,
         masteryNeeded,
         activeFormFor,
-        matchNpc,
+        matchNpc, validateNpcIdentity,
         selectNpcMemories,
         continuityConfig,
         memoryContinuityConfig,
@@ -6707,6 +6679,7 @@
         try {
           if (!result.prose.trim()) throw new Error('Missing chapter prose');
           RPGEngine.validatePatch(result.state, App.campaign.state.time.day || 1);
+          RPGEngine.validateNpcIdentity(App.npcs,result.state);
           return result;
         } catch (err) {
           return { ok: false, prose: result.prose, state: null, error: err.message };
@@ -6723,7 +6696,7 @@
             prepare(candidate){const result=RPGEngine.parseStateResponse(candidate);if(!result.ok||!result.prose.trim())throw Error('Verification: Invalid draft state or prose.');
               const tactical=mode==='do'?RPGEngine.resolveTacticalCheck(originalState,originalNpcs,playerInput):null,formAction=mode==='do'?RPGEngine.resolveFormAction(originalState,playerInput):null;
               result.state=RPGEngine.enforceTacticalCheck(result.state,originalState,originalNpcs,tactical);result.state=RPGEngine.enforceFormAction(result.state,formAction);
-              RPGEngine.validatePatch(result.state,originalState.time.day||1);result.state=RPGEngine.normalizeRoutineSceneEvidence(originalState,originalNpcs,result.state,result.prose);RPGEngine.validateContinuity(originalState,originalNpcs,result.state,result.prose);return {parsed:result,tactical,formAction};},
+              RPGEngine.validatePatch(result.state,originalState.time.day||1);RPGEngine.validateNpcIdentity(originalNpcs,result.state);result.state=RPGEngine.normalizeRoutineSceneEvidence(originalState,originalNpcs,result.state,result.prose);RPGEngine.validateContinuity(originalState,originalNpcs,result.state,result.prose);return {parsed:result,tactical,formAction};},
             async review(messages){const before=App.lastModelUsed;try{const raw=await streamConfiguredAI({messages,signal:null,onToken:null,modelOverride:originalState.continuity.verificationModel});return {raw,reviewer:App.settings.aiProvider+':'+(App.lastModelUsed||'configured')};}finally{App.lastModelUsed=before;}},
             async repair(candidate,reason){showToast('Review found a continuity problem — repairing once…','info');const messages=RPGEngine.buildTurnMessages(originalState,originalNpcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:candidate},{role:'user',content:'Repair the complete draft and matching state evidence. Preserve the player action and unaffected narrative. Return full prose and <<<STATE>>> JSON. If the failure is No shared scene evidence, repair the metadata first rather than rewriting dialogue. For an unchanged uninterrupted scene use the exact prior time.location and an empty scenes array only if all relevant actors are already present. For changed scenes, include every relevant evidence substring in an ordered exact scene excerpt of at most 1200 characters, with the correct participant IDs. Never invent witnesses or omit genuine knowledge claims to make validation pass. Review failure: '+reason});const raw=await streamConfiguredAI({messages,signal:null,onToken:null});narrationModel=App.lastModelUsed;return raw;}
           });
@@ -6771,6 +6744,7 @@
           parsed.state=RPGEngine.enforceTacticalCheck(parsed.state,App.campaign.state,App.npcs,tactical);
           parsed.state=RPGEngine.enforceFormAction(parsed.state,formAction);
           RPGEngine.validatePatch(parsed.state,App.campaign.state.time.day||1);
+          RPGEngine.validateNpcIdentity(App.npcs,parsed.state);
           RPGEngine.validateContinuity(App.campaign.state,App.npcs,parsed.state,parsed.prose);}
         } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(String(e.message).startsWith('Continuity:'))openContinuityRepair(rawReply,mode,playerInput,e.message);else showToast(e.message,'error');return false;}
         const applied = RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
