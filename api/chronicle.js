@@ -6,7 +6,7 @@ const {TABLES,need,obj,key,stable,planCommit,planUndo,planMutation,planRestore}=
 let pool;
 function getPool(){if(!pool){need(process.env.CHRONICLE_DATABASE_URL,'Managed database is not configured');pool=new Pool({connectionString:process.env.CHRONICLE_DATABASE_URL,max:3,connectionTimeoutMillis:10000,idleTimeoutMillis:10000});}return pool;}
 const mutations=new Set(['commitTurn','undoTurn','restoreCopy','editCampaign','editNpcs','editChapter','setPortrait','deleteCampaign']);
-const capabilities={ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,pagedBundle:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,beliefEvolution:true,informationPropagation:true,powerGrowth:true,worldIntegrity:true,managedNeon:true,sheetName:'Chronicle managed database'};
+const capabilities={ok:true,protocol:2,atomicCommit:true,atomicUndo:true,chunkStorage:true,manualEdits:true,consistentLoad:true,pagedBundle:true,restoreCopy:true,continuityGuard:true,knowledgeRegressionGuard:true,epistemicAudit:true,independentVerification:true,beliefEvolution:true,informationPropagation:true,powerGrowth:true,worldIntegrity:true,durableMemory:true,managedNeon:true,sheetName:'Chronicle managed database'};
 const safeHost=h=>typeof h==='string'&&[process.env.VERCEL_URL,process.env.VERCEL_BRANCH_URL,'chronicle-rpg-personal-preview.vercel.app'].filter(Boolean).includes(h);
 function authorized(req){return safeHost(req.headers.host)&&req.headers.origin==='https://'+req.headers.host&&req.headers['x-chronicle-client']==='managed-v1'&&(!req.headers['sec-fetch-site']||req.headers['sec-fetch-site']==='same-origin');}
 function send(res,status,data){res.statusCode=status;res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.end(JSON.stringify(data));}
@@ -68,7 +68,7 @@ async function handler(req,res){
  if(!safeHost(req.headers.host))return send(res,403,{ok:false,error:'Unapproved deployment host'});
  // Vercel Authentication protects all deployment URLs. Do not publish this project without it.
  if(req.method==='GET'&&req.url.split('?')[0]==='/api/chronicle'){
-  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'managed-neon-dev25',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
+  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'memory-first-dev26',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
  }
  if(req.method!=='POST'||!authorized(req))return send(res,403,{ok:false,error:'Same-origin authenticated POST required'});
  let db;
