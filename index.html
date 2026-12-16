@@ -3213,7 +3213,7 @@
 
       }
 
-      function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
+      function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText, playerInput='') {
         validateNpcIdentity(existingNpcs,patch);
         validateContinuity(campaignState,existingNpcs,patch,proseText);
         const strict=continuityPolicy(campaignState).enabled;
@@ -3455,6 +3455,8 @@
                 }
               }
               applyNpcProfile(matched,incNpc,nextState.time.day,turnNumber,events);
+              const ageAnchor=ChronicleTraining.nextAgeAnchor(matched.ageAnchor,incNpc.ageAnchor,nextState.time.day,proseText,playerInput);
+              if(ageAnchor)matched.ageAnchor=ageAnchor;
               npcMap.set(matched.id, matched);
               if (!upsertedNpcs.includes(matched.id)) upsertedNpcs.push(matched.id);
             } else {
@@ -3476,6 +3478,8 @@
               };
               if (newNpc.status === 'dead') newNpc.health = 0;
               applyNpcProfile(newNpc,incNpc,nextState.time.day,turnNumber,events);
+              const ageAnchor=ChronicleTraining.nextAgeAnchor(undefined,incNpc.ageAnchor,nextState.time.day,proseText,playerInput);
+              if(ageAnchor)newNpc.ageAnchor=ageAnchor;
               touchedNpcsBefore[newId] = null;
               idAliasMap[rawIncId] = newId;
               npcMap.set(newId, newNpc);
@@ -4618,6 +4622,7 @@
           '- Persistent injuries [{id,label,severity,recoverDay}] use severity 1-3 and an absolute recovery day or null. Report injuryRecovery [id] only after actual recovery or treatment; no automatic healing of lasting injuries. Do not give the protagonist injuries that were not narrated.',
           '- Transformations are activated/deactivated mechanically only by an explicit player FORM action. Respect duration, costs and established lore; a form expiring does not erase its learned technique.',
           '- universePractice [{id,xp,evidence,milestone}] records earned practice in a listed universe track. milestone=true only after demonstrated mastery. XP alone never grants bloodline, new powers, guild or military rank. Preserve extraordinary starting capabilities and restrictions. Do not make all worlds use the same lore.',
+          '- Optional NPC ageAnchor inside an NPC update: {years,day,source,evidence,birthDay?}. Use only an established age at an absolute campaign day, source established with exact chapter evidence, or alternate with exact owner input evidence explicitly establishing an alternate age. Never guess ages or birthdays. birthDay is the day of a 365-day campaign calendar year only if explicitly established. Existing anchors remain unless owner explicitly overrides. Unknown remains unknown.',
           ...(campaignState.preset==='one-piece'&&!campaignState.continuity?.enabled?['- DEV39 optional trainingSessions: [{id,actorId,day,minutes,discipline,intensity,productivity,recovery,completed,evidence,milestone,milestoneEvidence,capability}]. Only use for genuinely completed and narrated training, not elapsed idle time, travel, planned sessions or promises. actorId is pc or exact established NPC id. Give unique stable IDs, absolute campaign days, 1–600 minutes per session and at most 600 minutes total per actor per day, intensity light/moderate/intensive, productivity and recovery integers 1–100, completed true, evidence an exact excerpt from THIS chapter. Disciplines: conditioning, speed, martial, armament, observation, conqueror, sparring, seamanship, swordsmanship, fishman, devilfruit, logistics. Explicit demonstrated milestone evidence must be an exact excerpt; no automatic advanced Haki. Do not combine structured sessions with legacy xp, skills, universePractice or NPC training awards in the same chapter. Ordinary chapters may omit trainingSessions.']:[]),
           '- canonEvents [{id,title,baseline,status,dueDay,cause,outcome}] records a known canon anchor as planned first. Resolve as occurred/diverged/averted only when narrated; include cause and outcome. Never invent exact canon dates when uncertain. dueDay is optional campaign day, not a canon calendar date. Do not force canon back onto its original path after divergence.',
           '- Do not report more inventory consumption than the protagonist owns. Do not award XP for repetitive chatter or unearned feats.',
@@ -4669,6 +4674,8 @@
           id: n.id,
           name: n.name,
           aliases: n.aliases || [],
+          age: ChronicleTraining.npcAge(n,campaignState.time.day),
+          ageAnchor: n.ageAnchor||null,
           role: n.role,
           look: n.look,
           status: n.status,
@@ -6681,6 +6688,7 @@
         </div>
 
         <div class="kv-grid">
+          <div class="kv-box"><div class="kv-label">Age</div><div class="kv-val" style="font-size:14px;">${ChronicleTraining.npcAge(npc,App.campaign.state.time.day)??'Unknown'}</div></div>
           <div class="kv-box"><div class="kv-label">Relationship</div><div class="kv-val" style="font-size:14px;">${escapeHtml(npc.relation || 'Neutral')}</div></div>
           <div class="kv-box"><div class="kv-label">Known Aliases</div><div class="kv-val" style="font-size:14px;">${escapeHtml((npc.aliases || []).join(', ') || 'None')}</div></div>
         </div>
@@ -7409,7 +7417,7 @@
           RPGEngine.validateContinuity(App.campaign.state,App.npcs,parsed.state,parsed.prose);}
         } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,e.message);return false;}
         let applied;
-        try{applied=RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
+        try{applied=RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply, playerInput);
           if(tactical)applied.events.tactical=tactical;
           RPGEngine.applyResolvedForm(applied.nextState,formAction,applied.events);
         }catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,'State application: '+e.message);return false;}
