@@ -6520,7 +6520,7 @@
           <button class="menu-btn" data-menu-action="narrator-qa"><span>Disposable narrator QA</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="journal"><span>Adventure journal</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="rulebook"><span>Universe rulebook</span><span>›</span></button>
-          <button class="menu-btn" data-menu-action="recover-chapter" ${!App.campaign ? 'disabled' : ''}><span>Recover saved chapter (free)</span><span>›</span></button>
+          ${App.settings.aiProvider==='bridge'?'<button class="menu-btn" data-menu-action="recover-chapter" '+(!App.campaign?'disabled':'')+'><span>Import saved chapter (bridge)</span><span>›</span></button>':''}
           <button class="menu-btn" data-menu-action="world-ledger" ${!App.campaign ? 'disabled' : ''}><span>World integrity &amp; ledger (OOC)</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
@@ -6956,10 +6956,11 @@
       if (App.settings.aiProvider === 'bridge') return null;
       try {
         showToast('Extracting stats for chapter...', 'info');
+        const existingMessages=RPGEngine.buildTurnMessages(App.campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);
         const extractMessages = [
           {
             role: 'system',
-            content: 'You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
+            content: existingMessages[0].content+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
@@ -7113,7 +7114,7 @@
           RPGEngine.validatePatch(parsed.state,App.campaign.state.time.day||1);
           RPGEngine.validateNpcIdentity(App.npcs,parsed.state);
           RPGEngine.validateContinuity(App.campaign.state,App.npcs,parsed.state,parsed.prose);}
-        } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(String(e.message).startsWith('Continuity:'))openContinuityRepair(rawReply,mode,playerInput,e.message);else showToast(e.message,'error');return false;}
+        } catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,e.message);return false;}
         const applied = RPGEngine.applyTurnPatch(App.campaign.state, App.npcs, parsed.state, nextTurnNumber, parsed.prose || rawReply);
         if(tactical)applied.events.tactical=tactical;
         RPGEngine.applyResolvedForm(applied.nextState,formAction,applied.events);
@@ -7345,6 +7346,7 @@
         App.npcs = nextNpcs;
         App.turns.push({...newTurn,snapshot:RPGEngine.compactCampaignSnapshot(newTurn.snapshot)});
         App.pendingUnsavedTurn = null;
+        updateConnectionBanner();
         renderAll();
         $('storyFeed').scrollTop = $('storyFeed').scrollHeight;
         // Preserve NPC memories; destructive background condensation is disabled pending transactional archival.
