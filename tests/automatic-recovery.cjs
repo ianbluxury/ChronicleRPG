@@ -23,7 +23,7 @@ async function testRecovery(html){
  h.setup();h.answer=JSON.stringify({...patch,pc:{moneyChange:"invented"}});test("malformed repair cannot bypass validation",!(await h.finalizeRawReply(prose,"say","How much?"))&&h.commits.length===0&&h.modals.length===0);
  h.setup();h.answer=JSON.stringify(patch);h.responseHook=()=>{h.App.campaign={id:"different",state:h.App.campaign.state};};test("campaign switch prevents stale repair commit",!(await h.finalizeRawReply(prose,"say","How much?"))&&h.commits.length===0);
  const cfg=h.chapterRequestConfig("https://example.com/v1/chat/completions","deepseek-v4.1-flash-1017-uncensored",[{role:"system",content:"x"},{role:"user",content:"y"}],true);
- test("custom DeepSeek receives explicit output budget and structured contract",cfg.options.max_tokens===8192&&cfg.messages[0].content.includes("state first")&&!cfg.options.response_format);
+ test("custom DeepSeek retains provider-native output budget and structured contract",!('max_tokens' in cfg.options)&&cfg.messages[0].content.includes("state first")&&!cfg.options.response_format);
  h.setup();const literal='Nami said "keep this ,} and ,] exactly."';
  const malformed=JSON.stringify({state:patch,prose:literal}).replace(/}$/,' ,}');
  test("lossless trailing comma recovery commits without billing",await h.finalizeRawReply(malformed,"say","Hello")&&h.requests===0&&h.commits[0].prose===literal);
@@ -37,7 +37,7 @@ async function testRecovery(html){
  await h.resumeSavedChapter();test("saved invalid repair does not charge again or commit",h.requests===1&&h.commits.length===0);
  h.setup();h.storeChapterDraft(malformed,"say","Hello","old failed draft",true,{repairAttempted:true,blocked:true});test("old formatting failure revalidates without another provider call",await h.resumeSavedChapter()&&h.requests===0&&h.commits[0].prose===literal);
  const stateCfg=h.chapterRequestConfig("https://example.com/v1/chat/completions","deepseek-v4.1",[{role:"system",content:"extract"},{role:"user",content:"state"}],"state-only");
- test("state-only contract has budget and no prose requirement",stateCfg.options.max_tokens===8192&&stateCfg.options.temperature===0.2&&stateCfg.messages[1].content.includes('No prose, no chapter envelope')&&!stateCfg.options.response_format);
+ test("state-only contract has no application output cap or prose requirement",!('max_tokens' in stateCfg.options)&&stateCfg.options.temperature===0.2&&stateCfg.messages[1].content.includes('No prose, no envelope')&&!stateCfg.options.response_format);
  if(typeof URL!=="undefined"){const official=h.chapterRequestConfig("https://api.deepseek.com/v1/chat/completions","deepseek-chat",[{role:"system",content:"extract"},{role:"user",content:"state"}],"state-only");
  test("supported state-only endpoint gets JSON mode",official.options.response_format?.type==="json_object");}
  return results;
