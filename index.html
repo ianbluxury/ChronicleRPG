@@ -5247,6 +5247,11 @@
       btn.onclick = onClick || (() => openSettingsModal());
     }
 
+    function sameStorageConnection(a,b){
+      const key=s=>s.storageMode==='gdrive'&&s.appsScriptUrl?JSON.stringify(['gdrive',s.appsScriptUrl.trim(),s.appsScriptSecret||'']):s.storageMode==='supabase'&&s.supabaseUrl&&s.supabaseAnonKey?JSON.stringify(['supabase',s.supabaseUrl.trim(),s.supabaseAnonKey]):'local';
+      return key(a)===key(b);
+    }
+
     function getDb() {
       const s = App.settings;
       if (s.storageMode === 'gdrive' && s.appsScriptUrl) {
@@ -7735,7 +7740,8 @@
             else if(mode!=='local')throw Error('Strict continuity is supported only in local storage or version-matched Drive.');
           }
         }catch(err){showToast('Continuity configuration: '+err.message,'error');return;}
-        App.settings = {
+        const nextSettings = {
+          ...App.settings,
           storageMode: $('setStorageMode').value,
           appsScriptUrl: $('setAppsScriptUrl').value.trim(),
           appsScriptSecret: $('setAppsScriptSecret').value.trim(),
@@ -7753,10 +7759,10 @@
           supabaseAnonKey: $('setSupaKey').value.trim(),
           globalRules: $('setGlobalRules') ? $('setGlobalRules').value : App.settings.globalRules
         };
-        const persisted = saveSettings(App.settings);
-        App.db = getDb();
-
-        if (App.campaign && $('setNarratorLength') && $('setStandingRules')) {
+        // Keep the loaded adapter's optimistic-concurrency snapshot. A fresh
+        // Drive client has an empty cache and cannot safely edit a loaded save.
+        const connectionChanged=!sameStorageConnection(App.settings,nextSettings);
+        if (App.campaign && !connectionChanged && $('setNarratorLength') && $('setStandingRules')) {
           const nextState = RPGEngine.deepClone(App.campaign.state);
           nextState.narratorLength = $('setNarratorLength').value;
           if($('setProseStyle')) nextState.proseStyle=RPGEngine.normalizeProseStyle($('setProseStyle').value);
@@ -7765,17 +7771,20 @@
           if(growth)nextState.powerGrowth=growth;
           try {
             const updated = Object.assign({}, App.campaign, { state: nextState });
+            App.isSaving=true;
             await App.db.upsertCampaign(updated);
             App.campaign = updated;
           } catch (err) {
             showToast('Could not save campaign rules: ' + err.message, 'error');
             return;
-          }
+          } finally {App.isSaving=false;}
         }
-
+        if(connectionChanged){App.campaign=null;App.npcs=[];App.turns=[];App.portraits={};App.pendingUnsavedTurn=null;}
+        App.settings=nextSettings;
+        const persisted=saveSettings(App.settings);
         closeModal();
-        showToast(persisted ? 'Settings saved & synced!' : 'Settings active for this session only; browser storage is unavailable.', 'success');
-        await initApp();
+        showToast(connectionChanged?'Connection settings changed. Reopen a campaign to edit its rules.':persisted?'Settings saved & synced!':'Settings active for this session only; browser storage is unavailable.','success');
+        await initApp(!connectionChanged&&!!App.campaign);
         return;
       }
 
