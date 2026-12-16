@@ -59,7 +59,7 @@ async function dispatch(db,b){
  need(mutations.has(b.action),'Unsupported managed operation');
  const now=new Date().toISOString();
  if(b.action==='restoreCopy'){const t=await fetchTables(db,TABLES);const p=planRestore(t,b,now);await applyWrites(db,p);return {ok:true,campaign:p.campaign,skippedPortraits:p.skippedPortraits};}
- if(b.action==='commitTurn'){const t=await fetchTables(db,TABLES.slice(0,3),b.row?.id,b.turn?.id);const p=planCommit(t,b,now,hash(stable({row:b.row,npcs:b.npcs,turn:b.turn})));if(!p.duplicate)await applyWrites(db,p);return {ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber};}
+ if(b.action==='commitTurn'){const t=await fetchTables(db,TABLES.slice(0,3),b.row?.id,b.turn?.id);const p=planCommit(t,b,now,hash(stable({row:b.row,npcs:b.npcs,turn:b.turn})));if(!p.duplicate)await applyWrites(db,p);return {ok:true,duplicate:p.duplicate,turnNumber:b.turn.turnNumber,turnId:b.turn.id};}
  if(b.action==='undoTurn'){const t=await fetchTables(db,TABLES.slice(0,3),b.campaignId,b.turnId);const p=planUndo(t,b,now);if(!p.duplicate)await applyWrites(db,p);return {ok:true,duplicate:p.duplicate,campaign:p.row};}
  const names=b.action==='setPortrait'?['App_Portraits']:b.action==='editCampaign'?['App_Campaigns']:b.action==='editNpcs'?['App_Campaigns','App_Characters']:TABLES.slice(0,3);
  const t=await fetchTables(db,names,b.action==='editCampaign'?b.row?.id:b.campaignId||null,b.turnId||null);const p=planMutation(t,b,now);await applyWrites(db,p);return {ok:true};
@@ -68,7 +68,7 @@ async function handler(req,res){
  if(!safeHost(req.headers.host))return send(res,403,{ok:false,error:'Unapproved deployment host'});
  // Vercel Authentication protects all deployment URLs. Do not publish this project without it.
  if(req.method==='GET'&&req.url.split('?')[0]==='/api/chronicle'){
-  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'recovery-dev32',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
+  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'stabilization-dev33',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
  }
  if(req.method!=='POST'||!authorized(req))return send(res,403,{ok:false,error:'Same-origin authenticated POST required'});
  let db;
