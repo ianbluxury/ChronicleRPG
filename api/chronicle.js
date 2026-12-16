@@ -68,7 +68,7 @@ async function handler(req,res){
  if(!safeHost(req.headers.host))return send(res,403,{ok:false,error:'Unapproved deployment host'});
  // Vercel Authentication protects all deployment URLs. Do not publish this project without it.
  if(req.method==='GET'&&req.url.split('?')[0]==='/api/chronicle'){
-  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'automatic-recovery-dev30',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
+  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'character-voice-dev31',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
  }
  if(req.method!=='POST'||!authorized(req))return send(res,403,{ok:false,error:'Same-origin authenticated POST required'});
  let db;
