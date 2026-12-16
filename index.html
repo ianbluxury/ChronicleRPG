@@ -2856,8 +2856,11 @@
         const facts=conomi?[
           {id:'nezumi-16',text:'Nezumi is the corrupt Marine captain of Branch 16, bribed by Arlong.',source:'https://one-piece.com/character/Nezumi/index.html'},
           {id:'arlong-bounty',text:'Arlong is a former Sun Pirate; his established East Blue bounty is 20,000,000 berries.',source:'https://one-piece.com/character/Arlong/index.html'},
-          {id:'nami-agreement',text:'Nami was coerced into cartography and agreed to raise 100,000,000 berries to free her village. Approximately eight years of occupation by the original arc. Her personal savings are not Arlong treasury.',source:'One Piece manga chapters 79–81'},
-          {id:'hatchan-history',text:'Hatchan previously belonged to the Sun Pirates; he uses six swords.',source:'One Piece manga chapters 73–84 and Fish-Man Island flashback'}
+          {id:'nami-agreement',text:'Nami was coerced into cartography and agreed to raise 100,000,000 berries to free her village. Approximately eight years of occupation by the original arc. Her personal savings are not Arlong treasury. Bell-mère was killed by Arlong. Do not force future canonical events.',source:'https://one-piece.com/comics/o9/index.html'},
+          {id:'nami-motivation',text:'Nami comes from Cocoyasi and dreams of making a map of the world. Her prior allegiance to Arlong was coerced. Her savings and private motives are not automatically known to others.',source:'https://one-piece.com/story/east_blue/index.html'},
+          {id:'hatchan-history',text:'Hatchan previously belonged to the Sun Pirates; he uses six swords.',source:'https://one-piece.com/character/Hacchan/index.html'},
+          {id:'kuroobi-history',text:'Kuroobi is a former Sun Pirate and an accomplished fish-man karate practitioner; his East Blue bounty is 9,000,000 berries.',source:'https://one-piece.com/character/Kuroobi/index.html'},
+          {id:'conomi-tribute',text:'The original tribute regime demands 100,000 berries for each adult and 50,000 for each child per month. Canon does not establish historical total receipts or treasury.',source:'One Piece manga chapter 78; https://onepiece.fandom.com/wiki/Arlong_Park'}
         ]:[];
         return {facts,conomi};
       }
@@ -2879,6 +2882,7 @@
         const amountOk=n=>Number.isSafeInteger(n)&&n>0;
         const ids=new Set(ledger.transactions.map(t=>t.id));
         const accounts=new Map(ledger.accounts.map(a=>[a.id,a]));
+        if(accounts.size!==ledger.accounts.length||ledger.accounts.some(a=>!a||typeof a.id!=='string'||a.id==='pc'||!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(a.id)||(a.balance!==null&&(!Number.isSafeInteger(a.balance)||a.balance<0))))fail('Invalid tracked account.');
         const playerDelta=patch.pc?.moneyChange??0;
         let pcBalance=state.pc?.money??0,delta=0;
         for(const t of transfers){
@@ -2905,6 +2909,22 @@
         }
         return ledger;
       }
+      // Reconcile confirmed records only; this is an owner operation, never a narrator patch.
+      function reconcileHistoricalCash(state,id,record){
+        const fail=m=>{throw Error('Economy reconciliation: '+m);};
+        const ledger=initialEconomy(state),r=ledger.reconciliations.find(x=>x.id===id);
+        if(!r||r.status!=='unreconciled')fail('No outstanding reconciliation.');
+        const fields=['actualReceipts','consumedExpenses','noncashAssetCost','otherOutflows'];
+        if(!record||fields.some(k=>!Number.isSafeInteger(record[k])||record[k]<0)||typeof record.source!=='string'||record.source.trim().length<12||record.source.length>1200)fail('Confirmed amounts and a supporting record are required.');
+        const total=record.consumedExpenses+record.noncashAssetCost+record.otherOutflows+r.knownCashRecovered;
+        if(!Number.isSafeInteger(total)||total>record.actualReceipts)fail('Outflows and recovered cash exceed receipts.');
+        const remaining=record.actualReceipts-total;
+        const account=ledger.accounts.find(a=>a.id==='arlong-other-assets');
+        if(id!=='arlong-tribute'||!account||account.balance!==null)fail('Expected unreconciled account is unavailable.');
+        Object.assign(r,{status:'reconciled',actualReceipts:record.actualReceipts,expenses:record.consumedExpenses,otherAssets:record.noncashAssetCost,otherOutflows:record.otherOutflows,unspentCash:remaining,source:record.source.trim()});
+        account.opening=remaining;account.balance=remaining;
+        return ledger;
+      }
       function validateWorldIntegrity(state,patch,prose){
         const ctx=worldIntegrityContext(state);
         if(ctx.conomi){
@@ -2921,6 +2941,7 @@
         }
         return resolveEconomy(state,patch,prose,(state.turnCount||0)+1);
       }
+      function worldIntegrityConflicts(state,patch,prose){try{validateWorldIntegrity(state,patch,prose);return [];}catch(e){return [{type:'world-integrity',message:String(e.message||e)}];}}
       function worldIntegrityPrompt(state){
         const ctx=worldIntegrityContext(state),ledger=initialEconomy(state);
         return ['=== ENGINE WORLD INTEGRITY ===','Source-backed baseline is narrator reference only, not actor knowledge. Committed campaign divergences override baseline; do not preplay later canon. Where facts are unknown, use neutral description, not invented names, financial histories, institutions or exact numbers.',...(ctx.facts.length?[JSON.stringify(ctx.facts)]:[]),'The following ledger is authoritative for tracked accounts. A null balance means unknown, not empty and not spendable. Assessments/projections are not actual historical receipts. Never invent missing receipts, expenses, hidden cash or duplicate recovered money. Only reveal legitimately discovered evidence; no private NPC knowledge leaks.',JSON.stringify({...ledger,transactions:ledger.transactions.slice(-12)}),'If a tracked cash transfer is actually narrated, emit economicTransfers [{id,from,to,amount,evidence}] using existing funded account IDs or pc, exact evidence substring, positive integer amount, and pc.moneyChange equal to net cash flow. Otherwise omit economicTransfers. Do not emit economy or worldIntegrity. Untracked ordinary legacy purchases/rewards remain subject to the normal rules. Never award unreconciled Arlong assets.'];
@@ -4504,7 +4525,7 @@
         levelXpNeeded,
         skillXpNeeded,
         parseStateResponse,
-        validatePatch, worldIntegrityContext, initialEconomy, resolveEconomy, validateWorldIntegrity, worldIntegrityPrompt,
+        validatePatch, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
         npcIntelligenceContext,
         resolveTacticalCheck,
         enforceTacticalCheck,
@@ -6259,6 +6280,15 @@
       `);
     }
 
+    function openWorldLedger(){
+      if(!App.campaign)return;
+      const ledger=RPGEngine.initialEconomy(App.campaign.state),ctx=RPGEngine.worldIntegrityContext(App.campaign.state);
+      const money=v=>v===null||v===undefined?'Unknown / unverified':Number(v).toLocaleString('en-US');
+      const rows=ledger.accounts.map(a=>'<div class="tray-item"><strong>'+escapeHtml(a.label||a.id)+'</strong><div class="tray-item-sub">Available: '+escapeHtml(money(a.balance))+'</div></div>').join('');
+      const audit=ledger.reconciliations.map(r=>'<div class="tray-item"><strong>Historical reconciliation — '+escapeHtml(r.status)+'</strong><div class="tray-item-sub">Monthly assessment: '+money(r.monthlyAssessment)+'<br>Full-payment projection: '+money(r.projectedGross)+'<br>Actual historical collections: '+money(r.actualReceipts)+'<br>Recovered cash: '+money(r.knownCashRecovered)+'<br>Unspent cash: '+money(r.unspentCash)+'<br>Projection is not spendable cash. Missing receipts are not assumed to be zero.</div></div>').join('');
+      const facts=ctx.facts.map(f=>'<div class="tray-item"><strong>'+escapeHtml(f.text)+'</strong><div class="tray-item-sub">'+escapeHtml(f.source)+'</div></div>').join('');
+      openModal('World integrity — OOC', '<div class="field-hint">Developer reference only. These records are not knowledge automatically granted to your character. This view does not modify your campaign.</div><div class="section-label">Tracked economy</div>'+ (rows||'<div class="tray-item-sub">No tracked accounts for this campaign.</div>')+audit+'<div class="section-label">Source-backed canon reference</div>'+(facts||'<div class="tray-item-sub">No local canon pack for this location yet.</div>'));
+    }
     function openMenuModal() {
       const campRows = App.campaigns.map(c => {
         const isActive = App.campaign && App.campaign.id === c.id;
@@ -6302,6 +6332,7 @@
           <button class="menu-btn" data-menu-action="narrator-qa"><span>Disposable narrator QA</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="journal"><span>Adventure journal</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="rulebook"><span>Universe rulebook</span><span>›</span></button>
+          <button class="menu-btn" data-menu-action="world-ledger" ${!App.campaign ? 'disabled' : ''}><span>World integrity &amp; ledger (OOC)</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="character-directory"><span>Character directory</span><span>›</span></button>
           <button class="menu-btn" data-menu-action="archive-search" ${!App.campaign ? 'disabled' : ''}>
             <span>Search Story &amp; NPC Memories</span><span style="color:var(--gold)">&rsaquo;</span>
@@ -6804,13 +6835,13 @@
         showToast('Turn not saved: ' + (parsed.error || 'invalid state') + '. Retry your move.', 'error');
         return false;
       }
-      const conflicts=RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose);
+      const conflicts=[...RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose),...RPGEngine.worldIntegrityConflicts(App.campaign.state,parsed.state,parsed.prose)];
       if(conflicts.length){
         const campaign=App.campaign,token=JSON.stringify([campaign.id,campaign.state,App.npcs]);
         if(!lightRepair&&App.settings.aiProvider!=='bridge'){
-          try{const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit contradictions of established character knowledge. Preserve the player move and unaffected prose and state. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
+          try{const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
         }
-        App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();showToast('Chapter not saved: established memory conflict. Retry your move.','error');return false;
+        App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(conflicts.some(c=>c.type==='world-integrity'))openContinuityRepair(rawReply,mode,playerInput,conflicts.filter(c=>c.type==='world-integrity').map(c=>c.message).join('; '));else showToast('Chapter not saved: established memory conflict. Retry your move.','error');return false;
       }
       const nextTurnNumber = (App.campaign.state.turnCount || App.turns.length) + 1;
       const turnId = `${App.campaign.id}-t${nextTurnNumber}-${Date.now()}`;
@@ -7808,6 +7839,7 @@
         else if (a === 'narrator-qa') openNarratorPlaytest();
         else if (a === 'journal') openCampaignOverview();
         else if (a === 'rulebook') openRulebook();
+        else if (a === 'world-ledger') openWorldLedger();
         else if (a === 'character-directory') openCharacterDirectory();
         else if (a === 'tactical') openTacticalModal();
         else if (a === 'restore-copy') openRestoreModal();
