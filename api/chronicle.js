@@ -14,7 +14,7 @@ const vals=m=>Array.from(m.values(),r=>r.value);
 const hash=s=>createHash('sha256').update(s).digest('hex');
 async function fetchTables(db,names,cid=null,turnId=null){
  const t=Object.fromEntries(TABLES.map(n=>[n,new Map()]));
- const q=await db.query("SELECT table_name,record_key,payload FROM chronicle_store.records WHERE table_name=ANY($1::text[]) AND ($2::text IS NULL OR (table_name='App_Campaigns' AND record_key=$2) OR (table_name IN ('App_Characters','App_Turns') AND payload::jsonb->>'campaign_id'=$2) OR (table_name='App_Turns' AND record_key=$3) OR table_name='App_Portraits') ORDER BY table_name,record_key",[names,cid,turnId]);
+ const q=await db.query("SELECT table_name,record_key,payload FROM chronicle_store.records WHERE table_name=ANY($1::text[]) AND ($2::text IS NULL OR (table_name='App_Campaigns' AND record_key=$2) OR (table_name IN ('App_Characters','App_Turns') AND lookup_campaign=$2) OR (table_name='App_Turns' AND record_key=$3) OR table_name='App_Portraits') ORDER BY table_name,record_key",[names,cid,turnId]);
  for(const r of q.rows)t[r.table_name].set(r.record_key,{index:t[r.table_name].size,value:JSON.parse(r.payload)});
  return t;
 }
@@ -23,19 +23,22 @@ async function bundle(db,b,first){
  need(key(b.campaignId),'Invalid campaign ID');
  const id=b.campaignId,q=await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Campaigns' AND record_key=$1",[id]);need(q.rowCount===1,'Campaign not found');
  const campaign=JSON.parse(q.rows[0].payload),world=String(campaign.state.world||'').toLowerCase().trim();
- const tk=await db.query("SELECT md5(string_agg(md5(record_key)||md5(payload),'' ORDER BY table_name,record_key)) AS token FROM chronicle_store.records WHERE (table_name='App_Campaigns' AND record_key=$1) OR (table_name IN ('App_Characters','App_Turns') AND payload::jsonb->>'campaign_id'=$1) OR (table_name='App_Portraits' AND payload::jsonb->>'world'=$2)",[id,world]);
+ const tk=await db.query("SELECT md5(string_agg(md5(record_key)||lookup_digest,'' ORDER BY table_name,record_key)) AS token FROM chronicle_store.records WHERE lookup_campaign=$1 OR (table_name='App_Portraits' AND lookup_world=$2)",[id,world]);
  const token=tk.rows[0].token;
  if(!first)need(b.bundleToken===token,'Campaign changed during load; reload.');
  const after=first?0:b.afterTurn;need(Number.isSafeInteger(after)&&after>=0,'Invalid page cursor');
- const rows=(await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Turns' AND payload::jsonb->>'campaign_id'=$1 AND (payload::jsonb->>'turnNumber')::int>$2 ORDER BY (payload::jsonb->>'turnNumber')::int LIMIT 21",[id,after])).rows;
- let bytes=0;const turns=[];
- for(const r of rows){const n=Buffer.byteLength(r.payload);if(turns.length>=20||bytes+n>1800000)break;turns.push(JSON.parse(r.payload));bytes+=n;}
- need(!rows.length||turns.length,'A chapter exceeds the managed page limit.');
- const nextAfter=turns.length<rows.length?turns.at(-1).turnNumber:null;
+ const meta=(await db.query("SELECT record_key,lookup_turn,lookup_bytes FROM chronicle_store.records WHERE table_name='App_Turns' AND lookup_campaign=$1 AND lookup_turn>$2 ORDER BY lookup_turn LIMIT 21",[id,after])).rows;
+ let bytes=0;const keys=[];
+ for(const r of meta){if(keys.length>=20||bytes+r.lookup_bytes>1800000)break;keys.push(r.record_key);bytes+=r.lookup_bytes;}
+ need(!meta.length||keys.length,'A chapter exceeds the managed page limit.');
+ const rows=keys.length?(await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Turns' AND record_key=ANY($1::text[]) ORDER BY lookup_turn",[keys])).rows:[];
+ const turns=rows.map(r=>JSON.parse(r.payload));
+ need(turns.length===keys.length,'Campaign history changed during load; reload.');
+ const nextAfter=turns.length<meta.length?turns.at(-1).turnNumber:null;
  const response={ok:true,turns,bundleToken:token,nextAfter};
  if(first){
-   const nr=await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Characters' AND payload::jsonb->>'campaign_id'=$1 ORDER BY record_key",[id]);
-   const pr=await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Portraits' AND payload::jsonb->>'world'=$1 ORDER BY record_key",[world]);
+   const nr=await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Characters' AND lookup_campaign=$1 ORDER BY record_key",[id]);
+   const pr=await db.query("SELECT payload FROM chronicle_store.records WHERE table_name='App_Portraits' AND lookup_world=$1 ORDER BY record_key",[world]);
    response.campaign=campaign;response.npcs=nr.rows.map(r=>JSON.parse(r.payload));response.portraits=Object.create(null);
    for(const r of pr.rows){const p=JSON.parse(r.payload);response.portraits[p.portrait_key]=p.data_url;}
  }
@@ -68,7 +71,7 @@ async function handler(req,res){
  if(!safeHost(req.headers.host))return send(res,403,{ok:false,error:'Unapproved deployment host'});
  // Vercel Authentication protects all deployment URLs. Do not publish this project without it.
  if(req.method==='GET'&&req.url.split('?')[0]==='/api/chronicle'){
-  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'stabilization-dev33',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
+  try{const q=await getPool().query("SELECT count(*)::int AS records FROM chronicle_store.records");return send(res,200,{ok:true,version:'managed-load-repair',databaseReady:q.rows[0].records>0});}catch(e){return send(res,503,{ok:false,error:'Database unavailable'});}
  }
  if(req.method!=='POST'||!authorized(req))return send(res,403,{ok:false,error:'Same-origin authenticated POST required'});
  let db;
@@ -83,6 +86,7 @@ async function handler(req,res){
   const data=await dispatch(db,b);
   await db.query('COMMIT');return send(res,200,data);
  }catch(e){if(db){try{await db.query('ROLLBACK');}catch(_){}}
+  console.warn('Chronicle request failed', {code:e?.code||null,kind:e?.name||'Error',message:e?.code?'database error':String(e?.message||'Request failed').slice(0,200)});
   const msg=e&&e.code?'Database transaction failed; retry or reload.':String(e?.message||'Request failed').slice(0,600);
   return send(res,200,{ok:false,error:msg});
  }finally{if(db)db.release();}
