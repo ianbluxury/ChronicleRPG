@@ -3645,7 +3645,7 @@
         };
       }
 
-      function buildOpeningState(form, patch) {
+      function buildOpeningState(form, patch, proseText='') {
         const preset = WORLD_PRESETS[form.preset || 'custom'] || WORLD_PRESETS.custom;
         const p = patch || {};
         const pcPatch = p.pc || {};
@@ -3748,6 +3748,8 @@
               memories: n.memory ? [{ turn: 1, text: String(n.memory).trim() }] : []
             });
             applyNpcProfile(npcs[npcs.length-1],n,state.time.day,1,{socialChanges:[],npcTraining:[]});
+            const ageAnchor=ChronicleTraining.nextAgeAnchor(undefined,n.ageAnchor,state.time.day,proseText);
+            if(ageAnchor)npcs[npcs.length-1].ageAnchor=ageAnchor;
           }
         }
 
@@ -4838,7 +4840,7 @@
             if(!parsed.ok||!parsed.prose.trim())throw Error(parsed.error||'Missing prose');
             validatePatch(parsed.state,opening?1:state.time.day,opening);
             const prev=state;
-            if(opening){const r=buildOpeningState(form,parsed.state);state=r.state;npcs=r.npcs;}
+            if(opening){const r=buildOpeningState(form,parsed.state,parsed.prose);state=r.state;npcs=r.npcs;}
             else{const r=applyTurnPatch(state,npcs,parsed.state,i+1,parsed.prose);state=r.nextState;npcs=r.nextNpcs;}
             row.valid=true;row.patch=parsed.state;
             const flag=detail=>report.issues.push({turn:i+1,kind:'invariant',detail});
@@ -7907,7 +7909,7 @@
         await initApp();
         return;
       }
-      const { state, npcs } = RPGEngine.buildOpeningState(form, parsed.state);
+      const { state, npcs } = RPGEngine.buildOpeningState(form, parsed.state, parsed.prose);
       const campRow = { id: cid, world: state.world, title: `${state.pc.name} — ${state.world}`, state };
       const openingTurn = {
         id: `${cid}-t1-${Date.now()}`,
