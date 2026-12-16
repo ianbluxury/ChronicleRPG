@@ -2326,6 +2326,61 @@
         }
       }
 
+
+      // Repair only lossless representation errors; never invent an outcome.
+      function normalizeNpcPatch(patch,existingNpcs=[]){
+        if(!patch||typeof patch!=='object'||Array.isArray(patch))return patch;
+        const out=deepClone(patch), roster=Array.isArray(existingNpcs)?existingNpcs:[];
+        const clean=v=>typeof v==='string'?v.trim().replace(/\s+/g,' '):'';
+        const slug=v=>clean(v).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+        const safe=v=>typeof v==='string'&&v.length<=200&&/^[a-z0-9][a-z0-9_-]*$/i.test(v)&&!['constructor','prototype','__proto__'].includes(v.toLowerCase());
+        const named=v=>roster.filter(n=>[n.name,...(n.aliases||[])].some(a=>clean(a).toLowerCase()===clean(v).toLowerCase()));
+        const refs=new Map();
+        if(Array.isArray(out.npcs))out.npcs=out.npcs.map(n=>{
+          if(!n||typeof n!=='object'||Array.isArray(n))return n;
+          const oldId=clean(n.id),name=clean(n.name);
+          const exact=roster.find(x=>x.id===oldId||x.id===slug(oldId));
+          const byName=name?named(name):[];
+          let known=exact;
+          // Missing ID or a display-name-shaped ID can be mapped only when the
+          // name is an exact, unique registered identity. Conflicting IDs stay invalid.
+          if(!known&&byName.length===1&&(!oldId||slug(oldId)===slug(name)||oldId.toLowerCase()===byName[0].id.toLowerCase()))known=byName[0];
+          if(known){
+            n.id=known.id;
+            if(!name)n.name=known.name;
+            else if(!n.renameFrom&&[known.name,...(known.aliases||[])].some(x=>clean(x).toLowerCase()===name.toLowerCase()))n.name=known.name;
+          }else{
+            if(name)n.name=name;
+            // New named NPC: a missing ID may be derived from an unambiguous name.
+            if(!oldId&&name&&!byName.length&&safe(slug(name))&&!roster.some(x=>x.id===slug(name)))n.id=slug(name);
+            else if(oldId&&safe(oldId))n.id=oldId;
+          }
+          if(oldId&&safe(n.id)&&oldId!==n.id)refs.set(oldId,n.id);
+          if(typeof n.status==='string'){
+            const v=clean(n.status).toLowerCase();
+            if(['alive','injured','dead','captured'].includes(v))n.status=v;
+            // "unchanged" is a no-op, not a new status.
+            else if(known&&['unchanged','same','no change'].includes(v))delete n.status;
+          }
+          if(typeof n.health==='string'&&/^\s*\d{1,3}\s*%?\s*$/.test(n.health)){
+            const v=Number(n.health.replace('%','').trim());if(Number.isInteger(v)&&v>=0&&v<=100)n.health=v;
+          }
+          if(typeof n.inParty==='string'&&/^(true|false)$/i.test(n.inParty.trim()))n.inParty=n.inParty.trim().toLowerCase()==='true';
+          return n;
+        });
+        const resolve=v=>{
+          if(typeof v!=='string')return v;
+          const t=v.trim();if(refs.has(t))return refs.get(t);
+          if(roster.some(n=>n.id===t)||(out.npcs||[]).some(n=>n&&n.id===t))return t;
+          const byName=named(t);if(byName.length===1)return byName[0].id;
+          const proposed=(out.npcs||[]).filter(n=>n&&clean(n.name).toLowerCase()===clean(t).toLowerCase());
+          return proposed.length===1?proposed[0].id:t;
+        };
+        for(const k of ['present','witnesses'])if(Array.isArray(out[k]))out[k]=out[k].map(resolve);
+        if(Array.isArray(out.knowledge))for(const k of out.knowledge)if(k&&typeof k==='object'){k.npcId=resolve(k.npcId);if(k.sourceId!=null)k.sourceId=resolve(k.sourceId);}
+        return out;
+      }
+
       function validatePatch(patch, currentDay = 1, opening = false) {
         const fail = message => { throw new Error(message); };
         const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -2348,7 +2403,16 @@
         check(patch.xp,v=>num(v,0,1000000),'xp');
         if (!Array.isArray(patch.npcs) || !Array.isArray(patch.present)) fail('Missing NPC or present roster');
         const safeId = v => str(v) && !['__proto__','constructor','prototype'].includes(v.trim().toLowerCase());
-        arr('npcs',v=>obj(v)&&safeId(v.id)&&str(v.name)&&(v.health==null||num(v.health,0,100))&&(v.inParty==null||typeof v.inParty==='boolean')&&(v.status==null||['alive','injured','dead','captured'].includes(v.status)));
+        if(patch.npcs.length>256)fail('Invalid npcs: maximum 256 entries');
+        for(const [i,v] of patch.npcs.entries()){
+          const label='npcs['+i+']'+(obj(v)&&str(v.name)?' ('+v.name.slice(0,80)+')':'');
+          if(!obj(v))fail('Invalid '+label+': expected object');
+          if(!safeId(v.id))fail('Invalid '+label+'.id: nonempty NPC ID required');
+          if(!str(v.name))fail('Invalid '+label+'.name: nonempty name required');
+          if(v.health!=null&&!num(v.health,0,100))fail('Invalid '+label+'.health: integer 0–100 required');
+          if(v.inParty!=null&&typeof v.inParty!=='boolean')fail('Invalid '+label+'.inParty: true or false required');
+          if(v.status!=null&&!['alive','injured','dead','captured'].includes(v.status))fail('Invalid '+label+'.status: use alive, injured, dead or captured');
+        }
         arr('present',safeId);
         arr('skills',v=>obj(v)&&str(v.name)&&(v.xp==null||num(v.xp,0,1000000))&&(v.level==null||num(v.level,1,1000000)));
         arr('items',v=>obj(v)&&str(v.name)&&(opening?num(v.qty,1,1000000000):num(v.change,-1000000000,1000000000)));
@@ -4274,7 +4338,7 @@
           '- SIGNAL OVER NOISE FOR MEMORIES: Only populate "memory" for an NPC when something genuinely NEW changes their knowledge, impression, or relationship. Set "memory": null on routine back-and-forth beats of the same ongoing conversation—never log repetitive micro-entries.',
           '- Set "pinMemory": true ONLY for true arc milestones (joining a guild, major vows, secrets revealed, life-saving rescues, romance milestones, or decisive fights).',
           '- Set "publicEvent" ONLY for notable public events visible to the room (keep null for quiet/private exchanges).',
-          '- Every character who speaks or acts MUST appear in "npcs" (even if "memory": null) with their current status/health/relation/agenda.',
+          '- Each NPC update MUST include exact id and name. All other fields are optional: omit unchanged values. health is a JSON integer 0–100, inParty a JSON boolean, status only alive/injured/dead/captured. Never use descriptive labels such as present, neutral or active as status. Include meaningful NPC changes and memories; list physically present IDs in present. Do not invent updates for silent bystanders.',
           '- NPC IDENTITY: Known characters MUST reuse their exact existing id and established name. Distinct people need distinct IDs even if names or roles overlap. Never use a captain or group name as a subordinate ID. Include all distinct physical scene participants in present. Only for a genuine name reveal by the same person include renameFrom with their exact previous display name. Do not generate aliases from wording variations or ID strings.',
           '- "present" MUST list only the ids of NPCs physically in the scene at the END of the turn. Off-screen changes and names mentioned in dialogue do not make anyone present.',
           '- For public events, list explicit "witnesses" who actually observed it; do not include anyone absent. Off-screen NPCs can act independently, but their knowledge must originate from their own scenes or plausible communication.',
@@ -4616,7 +4680,7 @@
         levelXpNeeded,
         skillXpNeeded,
         parseStateResponse,
-        validatePatch, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
+        validatePatch, normalizeNpcPatch, worldIntegrityContext, initialEconomy, resolveEconomy, reconcileHistoricalCash, validateWorldIntegrity, worldIntegrityConflicts, worldIntegrityPrompt,
         npcIntelligenceContext, durableMemoryEntries, recallDurableMemory, memoryRegressionConflicts, canonSceneReference,
         resolveTacticalCheck,
         enforceTacticalCheck,
@@ -6868,18 +6932,18 @@
       return fullText;
     }
 
-    async function autoExtractMissingState(prose, mode, playerInput) {
+    async function autoExtractMissingState(prose, mode, playerInput, error='', previousState=null) {
       if (App.settings.aiProvider === 'bridge') return null;
       try {
         showToast('Extracting stats for chapter...', 'info');
         const extractMessages = [
           {
             role: 'system',
-            content: 'You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY <<<STATE>>> followed by ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary.'
+            content: 'You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY <<<STATE>>> followed by ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
-            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nCHAPTER PROSE:\n${prose}\n\nOutput <<<STATE>>> and the JSON object now:`
+            content: `CURRENT STATE:\n${JSON.stringify({ time: App.campaign.state.time, present: App.campaign.state.present, pc: App.campaign.state.pc })}\n\nKNOWN NPCS:\n${JSON.stringify(App.npcs.map(n => ({ id: n.id, name: n.name, status: n.status, health: n.health, inParty: n.inParty })))}\n\nPLAYER MOVE (${mode}): ${playerInput || '[CONTINUE]'}\n\nVALIDATION ERROR: ${error}\nORIGINAL PROPOSED STATE: ${JSON.stringify(previousState)}\n\nCHAPTER PROSE:\n${prose}\n\nOutput <<<STATE>>> and the JSON object now:`
           }
         ];
         const extractedRaw = await streamConfiguredAI({ messages: extractMessages, signal: null, onToken: null });
@@ -6890,9 +6954,9 @@
       }
     }
 
-    function openContinuityRepair(raw,mode,input,message){
-      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw};
-      openModal('Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">Edit the conflicting passage and corresponding state evidence, or close to retry the original move. '+(App.campaign.state.continuity?.independentVerification?'Saving this edit requires a new independent AI review.':'Saving this edit makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>');
+    function openContinuityRepair(raw,mode,input,message,metadataOnly=false){
+      App.continuityDraft={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,stateToken:JSON.stringify([App.campaign.state,App.npcs]),model:App.lastModelUsed,mode,input,raw,metadataOnly,message};
+      openModal(metadataOnly?'Chapter preserved — state repair':'Continuity review — not committed', '<div class="field-hint">'+escapeHtml(message)+'</div><div class="field-hint">Your generated chapter is retained. Correct its state and validate without regenerating the story. '+(App.campaign.state.continuity?.independentVerification?'Strict mode requires independent review.':'Manual validation makes no extra AI request.')+'</div><textarea class="text-area" id="continuityRepairText" style="min-height:260px;">'+escapeHtml(raw)+'</textarea><button class="action-pill-btn primary" id="saveContinuityRepair">Validate &amp; commit edited chapter</button>'+(metadataOnly&&App.settings.aiProvider!=='bridge'&&!App.campaign.state.continuity?.independentVerification?'<button class="action-pill-btn" id="repairChapterState">Repair state only (one AI request)</button>':''));
     }
     async function finalizeRawReply(rawReply, mode, playerInput, manualRepair=false,lightRepair=false) {
       App.isSaving = true;
@@ -6903,11 +6967,12 @@
         if (!result.ok) return result;
         try {
           if (!result.prose.trim()) throw new Error('Missing chapter prose');
+          if(!independent)result.state=RPGEngine.normalizeNpcPatch(result.state,App.npcs);
           RPGEngine.validatePatch(result.state, App.campaign.state.time.day || 1);
           RPGEngine.validateNpcIdentity(App.npcs,result.state);
           return result;
         } catch (err) {
-          return { ok: false, prose: result.prose, state: null, error: err.message };
+          return { ok: false, prose: result.prose, state: result.state, error: err.message };
         }
       };
       parsed = validate(parsed);
@@ -6929,20 +6994,15 @@
           parsed=verified.parsed;rawReply=verified.raw;App.lastModelUsed=narrationModel;
         }catch(e){App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();if(App.campaign?.id===campaign.id&&token===JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))openContinuityRepair(rawReply,mode,playerInput,'Verification blocked save: '+e.message);else showToast(e.message,'error');return false;}
       }
-      if (!independent && !manualRepair && !parsed.ok && parsed.prose && App.settings.aiProvider !== 'bridge') {
-        const recoveredState = await autoExtractMissingState(parsed.prose, mode, playerInput);
-        if (recoveredState) {
-          parsed = validate({ ok: true, prose: parsed.prose, state: recoveredState, error: null });
-        }
-      }
+      // Never spend another paid request automatically on malformed metadata.
       if (!parsed.ok) {
         App.isSaving = false;
-        if(manualRepair){updateInputState();openContinuityRepair(rawReply,mode,playerInput,parsed.error||'Invalid edited response');return false;}
         $('moveInput').value = playerInput;
         autoResizeTextarea();
         renderStoryFeed();
         updateInputState();
-        showToast('Turn not saved: ' + (parsed.error || 'invalid state') + '. Retry your move.', 'error');
+        const draft=parsed.state?parsed.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(parsed.state,null,2):rawReply;
+        openContinuityRepair(draft,mode,playerInput,parsed.error||'Invalid state',true);
         return false;
       }
       const conflicts=[...RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose),...RPGEngine.worldIntegrityConflicts(App.campaign.state,parsed.state,parsed.prose)];
@@ -7424,6 +7484,7 @@
       const parsed = RPGEngine.parseStateResponse(rawReply);
       try {
         if (!parsed.ok || !parsed.prose.trim()) throw new Error(parsed.error || 'Missing opening prose');
+        parsed.state=RPGEngine.normalizeNpcPatch(parsed.state,[]);
         RPGEngine.validatePatch(parsed.state, 1, true);
       } catch (err) {
         showToast('Opening not saved: ' + err.message, 'error');
@@ -7982,6 +8043,18 @@
         return;
       }
 
+      if(e.target.id==='repairChapterState'){
+        const d=App.continuityDraft;
+        if(!d?.metadataOnly||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs])||App.isSaving||App.isStreaming||App.pendingUnsavedTurn)return;
+        const raw=$('continuityRepairText').value,p=RPGEngine.parseStateResponse(raw);
+        if(!p.prose.trim()){showToast('No chapter prose to repair.','error');return;}
+        App.isSaving=true;updateInputState();e.target.disabled=true;
+        let repaired=null;
+        try{repaired=await autoExtractMissingState(p.prose,d.mode,d.input,d.message,p.state);}finally{App.isSaving=false;updateInputState();e.target.disabled=false;App.lastModelUsed=d.model;}
+        if(!App.campaign||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs]))return;
+        if(!repaired){showToast('State repair did not return valid JSON. Original chapter retained.','error');return;}
+        closeModal();await finalizeRawReply(p.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(repaired),d.mode,d.input,true,true);return;
+      }
       if(e.target.id==='saveContinuityRepair'){
         const d=App.continuityDraft;
         if(!d||!App.campaign||d.campaignId!==App.campaign.id||d.turn!==App.campaign.state.turnCount||d.stateToken!==JSON.stringify([App.campaign.state,App.npcs])||App.isSaving||App.isStreaming||App.pendingUnsavedTurn){showToast('Draft is stale or a save is pending.','error');return;}
