@@ -3056,12 +3056,39 @@
         }
         return {version:1,accounts:[],transactions:[],reconciliations:[]};
       }
+      function economyAmountMention(e,amount){
+        const digits=String(amount),commas=digits.replace(/\B(?=(\d{3})+(?!\d))/g,',');
+        if(new RegExp('(?:^|[^\\d,.])(?:'+digits+'|'+commas+')(?![\\d,.])').test(e))return true;
+        const small=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'],tens=['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
+        function words(n){if(n<20)return small[n];if(n<100)return tens[Math.floor(n/10)]+(n%10?' '+words(n%10):'');if(n<1000)return words(Math.floor(n/100))+' hundred'+(n%100?' '+words(n%100):'');for(const [v,label] of [[1e12,'trillion'],[1e9,'billion'],[1e6,'million'],[1000,'thousand']])if(n>=v)return words(Math.floor(n/v))+' '+label+(n%v?' '+words(n%v):'');}
+        const clean=s=>String(s).toLowerCase().replace(/\band\b/g,' ').replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
+        if(amount>999999999999999)return false;
+        return (' '+clean(e)+' ').includes(' '+clean(words(amount))+' ');
+      }
+      function economyReceiptEvidence(e,amount,kind){
+        if(!economyAmountMention(e,amount)||!/\b(?:berr(?:y|ies)|zeni|ryo|jenny|cash|coins?|notes?|money|currency|gold|payout|bounty)\b/i.test(e)||/\b(?:projected|estimated|approximately|hypothetical|arrears|unpaid|promised|would pay|could pay|owed|per month|each month|not yet|never paid|had been paid)\b/i.test(e))return false;
+        return kind==='bounty'?/\bbounty\b/i.test(e)&&/\b(?:paid|handed|credited|received|collected|transferred|counted out)\b/i.test(e):/\b(?:counted|contained|held|found|produced|opened|handed|seized|confiscated|recovered|received|credited|paid|collected|transferred|took possession|laid out|passed over|delivered)\b/i.test(e);
+      }
+      function economyLegacyReceipt(state,prose,amount){
+        const pc=String(state.pc?.name||'').split(/\s+/).pop();
+        if(!pc)return null;
+        const esc=pc.replace(/[.*+?^$\u007b\u007d()|[\]\\]/g,'\\$&');
+        const direction=new RegExp('\\b'+esc+'\\b.{0,45}\\b(?:received|collected|confiscated|seized|recovered|took possession)\\b|\\b(?:handed|paid|credited|transferred|counted out)\\b.{0,100}\\b(?:to|into)\\s+'+esc+'\\b','i');
+        const out=[];
+        for(const raw of String(prose||'').match(/[^.!?\n]+(?:[.!?]+|$)/g)||[]){
+          const e=raw.trim();if(e.length<8||e.length>1200||!direction.test(e))continue;
+          const kind=/\bbounty\b/i.test(e)?'bounty':'cash';
+          if(kind==='cash'&&!/\bNezumi\b/i.test(e))continue;
+          if(economyReceiptEvidence(e,amount,kind))out.push({owner:kind==='bounty'?'Marine bounty payout':'Captain Nezumi',kind,evidence:e});
+        }
+        return out.length===1?out[0]:null;
+      }
       function resolveEconomy(state,patch,prose,turn){
         const fail=m=>{throw Error('Continuity: Economy: '+m);};
         if(Object.prototype.hasOwnProperty.call(patch,'economy')||Object.prototype.hasOwnProperty.call(patch,'worldIntegrity'))fail('Owner-managed state cannot be overwritten.');
         const ledger=initialEconomy(state);
         if(ledger.version!==1||!Array.isArray(ledger.accounts)||!Array.isArray(ledger.transactions)||!Array.isArray(ledger.reconciliations))fail('Invalid persistent ledger.');
-        const transfers=patch.economicTransfers??[];
+        let transfers=patch.economicTransfers??[];
         if(!Array.isArray(transfers)||transfers.length>32)fail('Invalid transfers.');
         const amountOk=n=>Number.isSafeInteger(n)&&n>0;
         const ids=new Set(ledger.transactions.map(t=>t.id));
@@ -3069,6 +3096,39 @@
         if(accounts.size!==ledger.accounts.length||ledger.accounts.some(a=>!a||typeof a.id!=='string'||a.id==='pc'||!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(a.id)||(a.balance!==null&&(!Number.isSafeInteger(a.balance)||a.balance<0))))fail('Invalid tracked account.');
         const playerDelta=patch.pc?.moneyChange??0;
         let pcBalance=state.pc?.money??0,delta=0;
+        const discoveries=patch.economicDiscoveries??[],discovered=[];
+        if(!Array.isArray(discoveries)||discoveries.length>32)fail('Invalid economic discoveries.');
+        const exact=e=>typeof e==='string'&&e.length>=8&&e.length<=1200&&String(prose||'').includes(e);
+        const protectedArlong=ledger.reconciliations.some(x=>x.id==='arlong-tribute');
+        for(const d of discoveries){
+          if(!d||typeof d.id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(d.id)||d.id==='pc'||typeof d.owner!=='string'||d.owner.trim().length<2||d.owner.length>120||!['cash','bounty','destination'].includes(d.kind)||!Number.isSafeInteger(d.amount)||d.amount<0||!exact(d.evidence))fail('Invalid economic discovery; exact chapter evidence and a distinct account are required.');
+          const existing=accounts.get(d.id);
+          if(existing&&(existing.balance!==null||ledger.transactions.some(t=>t.from===d.id||t.to===d.id)))fail('Account already funded or used; discovery cannot refill it.');
+          if(d.kind!=='bounty'&&(/\barlong\b/i.test(d.owner)||/^arlong[-_]/i.test(d.id)))fail('Arlong assets require historical reconciliation or an owner-authorized correction.');
+          if(d.kind==='destination'){
+            if(d.amount!==0||!transfers.some(t=>t.to===d.id&&t.from==='pc')||!d.evidence.toLowerCase().includes(d.owner.toLowerCase()))fail('Destination discovery must identify the recipient and start as a zero-balance tracked bucket.');
+          }else{
+            if(!amountOk(d.amount)||!economyReceiptEvidence(d.evidence,d.amount,d.kind))fail('New funds require a current counted or received amount, not an estimate or historical payment.');
+            if(d.kind==='cash'&&!d.evidence.toLowerCase().includes(d.owner.toLowerCase()))fail('Cash discovery must identify its owner in the evidence.');
+            if(ledger.accounts.some(a=>a.discovery?.evidence===d.evidence)||ledger.transactions.some(t=>t.evidence===d.evidence))fail('Discovery evidence already credited.');
+          }
+          const account={id:d.id,label:d.owner,opening:d.amount,balance:d.amount,discovery:{kind:d.kind,evidence:d.evidence,turn}};
+          if(existing)Object.assign(existing,account);else{accounts.set(d.id,account);ledger.accounts.push(account);}
+          discovered.push(account);
+        }
+        if(!transfers.length&&playerDelta>0&&discovered.length===1&&discovered[0].balance===playerDelta&&discovered[0].discovery.kind!=='destination'){
+          const a=discovered[0];transfers=[{id:'auto-receipt-'+turn,from:a.id,to:'pc',amount:playerDelta,evidence:a.discovery.evidence}];
+        }
+        if(!transfers.length&&playerDelta>0&&!discovered.length&&protectedArlong){
+          const receipt=economyLegacyReceipt(state,prose,playerDelta);
+          if(receipt){
+            const id='receipt-'+(receipt.kind==='bounty'?'bounty':'nezumi')+'-'+turn;
+            if(accounts.has(id)||ledger.accounts.some(a=>a.discovery?.evidence===receipt.evidence)||ledger.transactions.some(t=>t.evidence===receipt.evidence))fail('Receipt already credited.');
+            const account={id,label:receipt.owner,opening:playerDelta,balance:playerDelta,discovery:{kind:receipt.kind,evidence:receipt.evidence,turn}};
+            ledger.accounts.push(account);accounts.set(id,account);
+            transfers=[{id:'auto-receipt-'+turn,from:id,to:'pc',amount:playerDelta,evidence:receipt.evidence}];
+          }
+        }
         for(const t of transfers){
           if(!t||typeof t.id!=='string'||!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(t.id)||ids.has(t.id)||t.from===t.to||!amountOk(t.amount)||typeof t.evidence!=='string'||t.evidence.length<8||t.evidence.length>1200||!String(prose||'').includes(t.evidence))fail('Invalid or duplicate transfer; exact chapter evidence required.');
           const from=t.from==='pc'?null:accounts.get(t.from),to=t.to==='pc'?null:accounts.get(t.to);
@@ -3084,12 +3144,12 @@
         if(transfers.length&&delta!==playerDelta)fail('Protagonist delta must equal net tracked cash transfers.');
         if(!Number.isSafeInteger(playerDelta)||!Number.isSafeInteger((state.pc?.money??0)+playerDelta)||(state.pc?.money??0)+playerDelta<0)fail('Invalid protagonist cash delta.');
         // Recovered cash and an unreconciled source must not mint another payout.
-        const protectedArlong=ledger.reconciliations.some(x=>x.id==='arlong-tribute'&&x.status==='unreconciled');
+        // Protect old Arlong assets even after reconciliation; independent receipts use their own accounts.
         if(protectedArlong&&playerDelta>0&&!transfers.length){
           const narrative=String(prose||'')+' '+String(patch.chronicle||'');
           const atPark=/arlong park/i.test(state.time?.location||'');
           const sourceClaim=/strongbox|tribute|treasury|hidden (?:cash|reserve|fortune)|(?:account|ledger).{0,25}(?:cash|berries|money|balance)|arlong.s (?:cash|money|fortune|assets|reserves)/i.test(narrative);
-          if(atPark||sourceClaim)fail('Arlong cash requires a verified funded account; projection and already recovered cash are not funds.');
+          if(atPark||sourceClaim)fail('Cash receipt needs its actual funded source. Arlong projections and recovered cash are not funds. Use economicDiscoveries and economicTransfers for Nezumi cash, bounty payments, and newly counted funds.');
         }
         return ledger;
       }
@@ -3128,7 +3188,7 @@
       function worldIntegrityConflicts(state,patch,prose){try{validateWorldIntegrity(state,patch,prose);return [];}catch(e){return [{type:'world-integrity',message:String(e.message||e)}];}}
       function worldIntegrityPrompt(state){
         const ctx=worldIntegrityContext(state),ledger=initialEconomy(state);
-        return ['=== ENGINE WORLD INTEGRITY ===','Source-backed baseline is narrator reference only, not actor knowledge. Committed campaign divergences override baseline; do not preplay later canon. Where facts are unknown, use neutral description, not invented names, financial histories, institutions or exact numbers.',...(ctx.facts.length?[JSON.stringify(ctx.facts)]:[]),'The following ledger is authoritative for tracked accounts. A null balance means unknown, not empty and not spendable. Assessments/projections are not actual historical receipts. Never invent missing receipts, expenses, hidden cash or duplicate recovered money. Only reveal legitimately discovered evidence; no private NPC knowledge leaks.',JSON.stringify({...ledger,transactions:ledger.transactions.slice(-12)}),'If a tracked cash transfer is actually narrated, emit economicTransfers [{id,from,to,amount,evidence}] using existing funded account IDs or pc, exact evidence substring, positive integer amount, and pc.moneyChange equal to net cash flow. Otherwise omit economicTransfers. Do not emit economy or worldIntegrity. Untracked ordinary legacy purchases/rewards remain subject to the normal rules. Never award unreconciled Arlong assets.'];
+        return ['=== ENGINE WORLD INTEGRITY ===','Source-backed baseline is narrator reference only, not actor knowledge. Committed campaign divergences override baseline; do not preplay later canon. Where facts are unknown, use neutral description, not invented names, financial histories, institutions or exact numbers.',...(ctx.facts.length?[JSON.stringify(ctx.facts)]:[]),'The following ledger is authoritative for tracked accounts. A null balance means unknown, not empty and not spendable. Assessments/projections are not actual historical receipts. Never invent missing receipts, expenses, hidden cash or duplicate recovered money. Only reveal legitimately discovered evidence; no private NPC knowledge leaks.',JSON.stringify({...ledger,transactions:ledger.transactions.slice(-12)}),'If a tracked cash transfer is actually narrated, emit economicTransfers [{id,from,to,amount,evidence}] using funded account IDs or pc, exact evidence substring, positive integer amount, and pc.moneyChange equal to net cash flow. A newly counted separate cash lot can be established in the same patch with economicDiscoveries [{id,owner,kind,amount,evidence}]; kind is cash, bounty, or destination. Use a distinct stable account ID, exact prose containing the amount and a current count or receipt, and the owner named in that prose. A bounty must be actually paid. A destination starts at zero and tracks transfers, not the recipient’s total wealth. Then transfer from/to those accounts. Nezumi cash, bounty payouts, Arlong treasury, and Nami commissions are separate. Never fund from historical payments, projections, promises, or previously recovered amounts. If a receipt is not established do not credit cash. Do not emit economy or worldIntegrity. Untracked ordinary legacy purchases/rewards remain subject to the normal rules. Never award unreconciled Arlong assets.'];
       }
 
       function applyTurnPatch(campaignState, existingNpcs, patch, turnNumber, proseText) {
@@ -7062,7 +7122,7 @@
       const key=draftStorageKey();if(!key)return false;
       const prior=readChapterDraft();
       const same=prior&&prior.mode===mode&&prior.input===input;
-      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,providerReceipt:same?prior.providerReceipt||null:App.lastProviderReceipt||null,blocked:!!(same&&prior.blocked),repairRaw:same?prior.repairRaw||null:null,pendingCommit:same?prior.pendingCommit||null:null,...extra};
+      const d={campaignId:App.campaign.id,turn:App.campaign.state.turnCount,mode,input,raw,originalRaw:same?(prior.originalRaw||prior.raw):raw,model:App.lastModelUsed||'',message,metadataOnly,repairAttempted:!!(same&&prior.repairAttempted),economyRepairAttempted:!!(same&&prior.economyRepairAttempted),finish:same?prior.finish||null:App.lastChapterFinish||null,providerReceipt:same?prior.providerReceipt||null:App.lastProviderReceipt||null,blocked:!!(same&&prior.blocked),repairRaw:same?prior.repairRaw||null:null,pendingCommit:same?prior.pendingCommit||null:null,...extra};
       return safeStorageSet(key,JSON.stringify(d));
     }
     function readChapterDraft(){
@@ -7192,8 +7252,10 @@
       const conflicts=[...RPGEngine.lightweightConflicts(App.campaign.state,App.npcs,parsed.prose),...RPGEngine.worldIntegrityConflicts(App.campaign.state,parsed.state,parsed.prose)];
       if(conflicts.length){
         const campaign=App.campaign,token=JSON.stringify([campaign.id,campaign.state,App.npcs]);
-        if(!manualRepair&&!lightRepair&&!readChapterDraft()?.repairAttempted&&App.settings.aiProvider!=='bridge'){
-          try{if(!storeChapterDraft(rawReply,mode,playerInput,'Automatic continuity correction pending.',false,{repairAttempted:true}))throw Error('Draft storage unavailable');const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
+        const economyConflict=conflicts.some(c=>String(c.message||'').startsWith('Continuity: Economy:'));
+        const priorRepair=readChapterDraft();
+        if(!manualRepair&&!lightRepair&&!(economyConflict?priorRepair?.economyRepairAttempted:priorRepair?.repairAttempted)&&App.settings.aiProvider!=='bridge'){
+          try{if(!storeChapterDraft(rawReply,mode,playerInput,'Automatic continuity correction pending.',false,{repairAttempted:true,economyRepairAttempted:economyConflict||!!priorRepair?.economyRepairAttempted}))throw Error('Draft storage unavailable');const messages=RPGEngine.buildTurnMessages(campaign.state,App.npcs,App.turns,mode,playerInput,App.settings.globalRules);messages.push({role:'assistant',content:rawReply},{role:'user',content:'Correct only these explicit continuity, source-backed canon or economic accounting violations. Preserve the player move and unaffected prose and state. Do not invent a financial source or new canon fact to make the correction pass. Separate Nezumi cash, bounty and Arlong assets. If prose already establishes a counted or received amount, keep it and repair metadata using economicDiscoveries and economicTransfers with exact quotations. Otherwise do not claim payment or credit cash. Return complete prose and normal <<<STATE>>> JSON. '+JSON.stringify(conflicts)});const repaired=await streamConfiguredAI({messages,signal:null,onToken:null});if(!App.campaign||token!==JSON.stringify([App.campaign.id,App.campaign.state,App.npcs]))throw Error('Campaign changed');return await finalizeRawReply(repaired,mode,playerInput,manualRepair,true);}catch(_){}
         }
         App.isSaving=false;updateInputState();$('moveInput').value=playerInput;autoResizeTextarea();renderStoryFeed();openContinuityRepair(rawReply,mode,playerInput,conflicts.map(c=>c.message||('Established memory: '+c.fact)).join('; '));return false;
       }
