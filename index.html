@@ -2650,7 +2650,7 @@
       // Retrieve historical evidence, not newly invented world facts. Prefer
       // participant-linked milestones and rare scene terms over generic recency.
       function lightweightRecall(turns,input,location,actors,limit=8){
-        const list=Array.isArray(turns)?turns:[],older=list.slice(0,Math.max(0,list.length-6));
+        const list=Array.isArray(turns)?turns:[],older=list.slice(0,Math.max(0,list.length-4));
         const names=actors.flatMap(n=>[n.name,...(n.aliases||[])]).filter(Boolean),ids=new Set(actors.map(n=>n.id));
         const recent=list.slice(-3).map(t=>[t.playerInput,t.statePatch?.chronicle,t.prose].join(' ')).join(' ');
         const direct=memoryTokens(input),context=memoryTokens([location,...names].join(' ')),docs=older.map(t=>new Set(memoryTokensForDocument([t.playerInput,t.statePatch?.chronicle,t.prose].join(' '))));
@@ -4346,7 +4346,8 @@
           }
           for(const q of p.quests||[])if(q.title)lastQuest.set(normalizeKey(q.title),t.turnNumber);
         }
-        const partyAndCustody=(npcs||[]).filter(n=>n.inParty||n.status==='captured'||present.has(n.id)).map(n=>({
+        const activeThreadText=(state.quests||[]).filter(q=>q.status==='active').map(q=>[q.title,q.progress,q.note].join(' ')).join(' ').toLowerCase();
+        const partyAndCustody=(npcs||[]).filter(n=>n.inParty||n.status==='captured'||present.has(n.id)||(n.name&&activeThreadText.includes(n.name.toLowerCase()))||lastSeen.get(n.id)?.turn>=(state.turnCount||0)-3).map(n=>({
           id:n.id,name:n.name,inParty:n.inParty===true,status:n.status,present:present.has(n.id),
           lastObserved:present.has(n.id)?{turn:state.turnCount,location:state.time?.location}:lastSeen.get(n.id)||null
         }));
@@ -4357,20 +4358,42 @@
         return {asOfTurn:state.turnCount,location:state.time?.location,present:[...present],partyAndCustody,objectives,
           lastCommittedOutcome:last?{turn:last.turnNumber,summary:last.statePatch?.chronicle||'',time:last.statePatch?.time||null}:null};
       }
-      function recentNarrativeEvidence(turns,strict){
-        const last=(Array.isArray(turns)?turns:[]).slice(-6);
+      function recentNarrativeEvidence(turns,strict,query=''){
+        const recall=explicitNarrativeRecall(query);
+        const last=(Array.isArray(turns)?turns:[]).slice(strict||recall?-6:-4);
         return last.map((t,i)=>{
-          if(strict||i===last.length-1)return {turn:t.turnNumber,mode:t.mode,playerInput:t.playerInput||'',prose:t.prose||''};
+          if(strict||recall||i===last.length-1||!t.statePatch?.chronicle)return {turn:t.turnNumber,mode:t.mode,playerInput:t.playerInput||'',prose:t.prose||''};
           const p=t.statePatch||{};
           return {turn:t.turnNumber,committedSummary:p.chronicle||'',time:p.time||null,present:p.present||[],publicEvent:p.publicEvent||null,
             pcChanges:p.pc||{},quests:p.quests||[],npcChanges:(p.npcs||[]).map(n=>({id:n.id,status:n.status,inParty:n.inParty,memory:n.memory,relation:n.relation}))};
         });
       }
+      function explicitNarrativeRecall(query){
+        return /\b(?:remember|recall|recount|quote|earlier|previous|last time|exact words|what (?:did|was|were)|when did)\b/i.test(String(query||''));
+      }
+      function narratorMemoryContext(n,query,immediate){
+        const entries=durableMemoryEntries(n), selected=new Map();
+        const budget=immediate?6000:3000;
+        let used=2;
+        const add=(e,mandatory=false)=>{
+          const key=[e.turn,e.kind,e.text].join('|');
+          if(selected.has(key))return;
+          const cost=JSON.stringify(e).length+1;
+          if(!mandatory&&used+cost>budget)return;
+          selected.set(key,e);used+=cost;
+        };
+        // Latest observations cannot be crowded out by old keyword matches.
+        entries.filter(e=>/^Permanent continuity correction:/i.test(e.text||'')).forEach(e=>add(e,true));
+        entries.slice().sort((a,b)=>b.turn-a.turn).slice(0,4).forEach(e=>add(e));
+        entries.filter(e=>e.pinned).sort((a,b)=>b.turn-a.turn).forEach(e=>add(e));
+        recallDurableMemory(n,query,budget).forEach(e=>add(e));
+        return [...selected.values()].sort((a,b)=>a.turn-b.turn);
+      }
       function narrativeResolutionPolicy(state){
         const op=state.preset==='one-piece'||normalizeKey(state.world)==='one piece';
         return [
           '=== RESOLUTION & SCENE HANDOFF (DEV36) ===',
-          'The player move is the only current action request; archived moves and open quests are not commands. Old quest descriptions, agendas and subjective memories may be stale: current committed state and later witnessed events supersede them. Close or update obsolete quest records when actually resolved; never replay completed business. Open objectives are optional threads, not obligations to the protagonist.',
+          'Current engine policy supersedes obsolete standing-rule snapshots: in narrative currency mode, do not require reconciliation, provenance or an extra approval for a new payment or gain; use the authoritative current balance. Old campaign facts (including savings described as undiscovered) are time-qualified and superseded by later witnessed events. The player move is the only current action request; archived moves and open quests are not commands. Old quest descriptions, agendas and subjective memories may be stale: current committed state and later witnessed events supersede them. Close or update obsolete quest records when actually resolved; never replay completed business. Open objectives are optional threads, not obligations to the protagonist.',
           'Read the entire current move before generating. Order actions, replies, travel, transfers and reactions causally. A character cannot spend, count, observe or respond to an event before it occurs. When the player asks a question or explicitly waits for an unknown response, stop at the response or natural decision point; do not invent a later player action. When the player explicitly supplies a full feasible sequence, finish it in order, including departure.',
           'For a group movement, check current party, present roster, last observed positions, prisoner custody and outstanding transport instructions. Preserve established companions and custody across transitions unless a witnessed departure, explicit order or independently motivated decision actually separates them. Do not silently abandon an established transport or recruitment objective; if a participant genuinely stays behind, make the separation and its consequences explicit. Do not infer that absent party members are physically present; last observed location is not proof of current location.',
           'Do not manufacture conflict, objections, new obligations, moral tests, threats, logistical interrogations or cliffhangers to fill a turn. Acknowledge consequences proportionately. An NPC may be grateful, delighted, relieved, indifferent, silent, amused, skeptical or hostile according to established motives and what they witnessed. Independent agency is not compulsory resistance, praise, romance or agreement. Do not force a change in attitude, but let meaningful new evidence update it. After a resolved victory or gift, allow celebration, relief, ordinary conversation, travel or a clean ending; new conflict requires a concrete grounded reason. A dismissed NPC can leave, remain silent or deal with their own concerns offscreen; do not manufacture another demand just to keep the player engaged.',
@@ -4481,13 +4504,16 @@
           const tokens = String(npc.role || '').toLowerCase().match(/[a-z]{4,}/g) || [];
           return tokens.some(tok => !roleStopWords.has(tok) && new RegExp('\\b' + tok + '\\b').test(recentText));
         };
+        const currentText=[playerInput,locationText].join(' ').toLowerCase();
+        const recentParticipants=new Set(scopedTurns.slice(-2).flatMap(t=>t.statePatch?.present||[]));
         const relevantNpcs = npcs.filter(n => strict ? (campaignState.present || []).includes(n.id) : (
           n.inParty ||
           (campaignState.present || []).includes(n.id) ||
           mentionedIds.has(n.id) ||
-          recentText.includes(n.name.toLowerCase()) ||
-          (n.aliases || []).some(a => a.length >= 3 && recentText.includes(a.toLowerCase())) ||
-          roleMatchesScene(n))
+          recentParticipants.has(n.id) ||
+          currentText.includes(n.name.toLowerCase()) ||
+          (n.aliases || []).some(a => a.length >= 3 && currentText.includes(a.toLowerCase())) ||
+          (explicitNarrativeRecall(playerInput)&&roleMatchesScene(n)))
         );
         const relevantIds = new Set(relevantNpcs.map(n => n.id));
         const offSceneRoster = npcs
@@ -4519,7 +4545,7 @@
           inParty: n.inParty,
           intelligence: strict?npcIntelligenceContext(n,[playerInput,locationText].join(' ')):(()=>{const {knowledge,routine,...profile}=n.intelligence||{};return profile;})(),
           longTermSummary: n.memorySummary || '',
-          memories: strict?selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' ')):recallDurableMemory(n,[playerInput,locationText,...recentTurns.slice(-3).map(t=>t.statePatch?.chronicle||'')].join(' '),8500)
+          memories: strict?selectNpcMemories(n.memories, Boolean(n.memorySummary), [playerInput, locationText].join(' ')):narratorMemoryContext(n,[playerInput,locationText,...recentTurns.slice(-3).map(t=>t.statePatch?.chronicle||'')].join(' '),n.inParty||(campaignState.present||[]).includes(n.id)||mentionedIds.has(n.id)||currentText.includes(n.name.toLowerCase()))
         }));
 
         const allowedTurns=new Set(scopedTurns.map(t=>t.turnNumber));
@@ -4590,7 +4616,7 @@
           'Use relevant canon as baseline only. Established campaign events override outcomes. For unverified details, keep narration neutral instead of inventing canon names, ranks, relationships, amounts or dates.',
           ...continuityPrompt(campaignState,npcs),
           '=== RELEVANT CHARACTERS, AGENDAS & MEMORIES (STRICT FOG OF WAR) ===',
-          npcContext.length ? JSON.stringify(npcContext, null, 2) : 'None yet.',
+          npcContext.length ? JSON.stringify(npcContext) : 'None yet.',
           '',
           ...(offSceneRoster.length ? [
             '=== OFF-SCENE KNOWN CAST ROSTER (NEVER TREAT AS STRANGERS) ===',
@@ -4624,7 +4650,7 @@
 
         // Preserve verbatim scene evidence but stop teaching the model to mimic its
         // previous bad prose through assistant-role few-shot examples.
-        const recentSceneEvidence=recentNarrativeEvidence(scopedTurns,strict).map(t=>JSON.stringify(t)).join('\n');
+        const recentSceneEvidence=recentNarrativeEvidence(scopedTurns,strict,playerInput).map(t=>JSON.stringify(t)).join('\n');
         const historyBlock=recentSceneEvidence?'\n\n=== RECENT CHAPTER RECEIPTS AND LAST SCENE — EVIDENCE, NOT STYLE OR CURRENT COMMANDS ===\n'+recentSceneEvidence:'';
         const voiceQuery=[playerInput,locationText].join(' ');
 
@@ -4779,7 +4805,7 @@
       return {
         DEFAULT_GLOBAL_RULES,
         NARRATOR_RULES,
-        CHARACTER_VOICE_VERSION, characterVoicePrompt, narrativeHandoff, recentNarrativeEvidence, narrativeResolutionPolicy,
+        CHARACTER_VOICE_VERSION, characterVoicePrompt, narrativeHandoff, recentNarrativeEvidence, narrativeResolutionPolicy, narratorMemoryContext,
         WORLD_PRESETS,
         universeRulebook, rulebookPrompt, RULEBOOK_VERSION,
         trackDefinitions, TRACK_STAGES, campaignAge, creationProfile, compactCampaignSnapshot, restoreCampaignSnapshot,
