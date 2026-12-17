@@ -5956,25 +5956,68 @@ function affectionAfter(before, proposed, evidence, prose) {
       $('topLocation').textContent = t.location || App.campaign.state.world;
     }
 
+    // DEV-SQUAD portrait recency: attributed dialogue, never arbitrary memory updates.
+    function portraitSpeakerRecency(turns,npcs,pcName){
+  const actors=npcs.map(n=>({id:n.id,names:[n.name,...(Array.isArray(n.aliases)?n.aliases.filter(x=>typeof x==='string'):[])]})).concat([{id:'pc',names:[pcName]}]);
+  const escapeRegex=v=>String(v).replace(/[.*+?^${}()|[\]\\]/g,'\\    function renderPartyStrip() {');
+  const unique=new Map();
+  for(const actor of actors)for(const name of actor.names){if(typeof name!=='string'||!name.trim())continue;const key=name.trim().toLowerCase();if(!unique.has(key))unique.set(key,actor.id);else if(unique.get(key)!==actor.id)unique.set(key,null);}
+  const names=[...unique.keys()].filter(k=>unique.get(k)).sort((a,b)=>b.length-a.length);
+  const namePattern=names.map(escapeRegex).join('|');
+  const verb="(?:said|asked|replied|answered|added|continued|murmured|whispered|shouted|called|announced|remarked|snapped|muttered|growled|laughed|chuckled|interrupted|exclaimed|declared|warned|offered|countered|admitted|insisted|began|finished|repeated|said again|let\\s+the\\s+(?:name|words?|question)\\s+sit)";
+  const after=namePattern?new RegExp("^\\s*(?:[—–,:;]\\s*)?(?:("+namePattern+")\\s+"+verb+"\\b|"+verb+"\\s+("+namePattern+")(?![\\w]))","i"):null;
+  const before=namePattern?new RegExp("(?:^|[^\\w])("+namePattern+")\\s+"+verb+"(?:\\s+[^.!?\"“”]{0,60})?\\s*[,.:—–]\\s*$","i"):null;
+  const ranks=new Map();let rank=0,latestTurnSpeaker=null;
+  const recent=turns.slice(-30);
+  for(let i=0;i<recent.length;i++){
+    const t=recent[i],prose=String(t.prose||''),isLast=i===recent.length-1;
+    const quotes=[...prose.matchAll(/["“]([^"“”\n]+)["”]/g)];
+    const explicit=new Map();
+    for(const e of t.statePatch?.continuityEvidence?.speech||[]){
+      if(!e||!actors.some(a=>a.id===e.speakerId)||typeof e.quote!=='string')continue;
+      let ix=Number.isInteger(e.quoteIndex)&&quotes[e.quoteIndex]?.[1]===e.quote?e.quoteIndex:-1;
+      if(ix<0){const hits=quotes.map((q,j)=>q[1]===e.quote?j:-1).filter(j=>j>=0);if(hits.length===1)ix=hits[0];}
+      if(ix>=0)explicit.set(ix,e.speakerId);
+    }
+    let previous=null;
+    for(let j=0;j<quotes.length;j++){
+      const q=quotes[j],start=q.index,end=start+q[0].length,priorEnd=j?quotes[j-1].index+quotes[j-1][0].length:0,nextStart=j+1<quotes.length?quotes[j+1].index:prose.length;
+      const pre=prose.slice(priorEnd,start).split(/\n\s*\n/).pop(),post=prose.slice(end,nextStart).split(/\n\s*\n/)[0];
+      const a=after&&post.match(after),b=before&&pre.match(before);
+      let id=explicit.get(j)|| (a&&unique.get((a[1]||a[2]).toLowerCase())) || (b&&unique.get(b[1].toLowerCase()));
+      // A short narrative beat inside the same paragraph may continue an already attributed speaker; never infer across paragraph boundaries.
+      if(!id&&previous&&j&&!/\n\s*\n/.test(prose.slice(priorEnd,start))&&/^\s*(?:(?:He|She|They)\s+(?:said|asked|added|continued|replied|answered|drew|paused|smiled|laughed|chuckled|took|tilted|nodded)\b[^"“”]{0,140}[.!?,:—–])?\s*$/i.test(pre))id=previous;
+      if(id){ranks.set(id,++rank);if(isLast&&id!=='pc')latestTurnSpeaker=id;}
+      previous=id||null;
+    }
+  }
+  return {ranks,latestTurnSpeaker};
+}
+    function orderPortraitNpcs(npcs,present,ranks){
+  const set=new Set(present||[]);
+  return npcs.filter(n=>n.inParty||set.has(n.id)).map((n,i)=>({n,i})).sort((a,b)=>Number(set.has(b.n.id))-Number(set.has(a.n.id))||(ranks.get(b.n.id)||0)-(ranks.get(a.n.id)||0)||a.i-b.i).map(x=>x.n);
+}
+
     function renderPartyStrip() {
       const strip = $('partyStrip');
       if (!App.campaign) { strip.innerHTML = ''; return; }
       const st = App.campaign.state;
       const pc = st.pc;
       const presentSet = new Set(st.present || []);
-      const crew = App.npcs.filter(n => n.inParty);
-      const presentOthers = App.npcs.filter(n => !n.inParty && presentSet.has(n.id));
-      const orderedNpcs = crew.concat(presentOthers);
+      const {ranks,latestTurnSpeaker}=portraitSpeakerRecency(App.turns,App.npcs,pc.name);
+      const orderedNpcs=orderPortraitNpcs(App.npcs,st.present,ranks);
+      const renderKey=String(App.campaign.id||'')+':'+String(st.turnCount||0);
+      const changed=strip.dataset.portraitTurn!==renderKey;
+      const previousScroll=strip.scrollLeft;
 
       const pcHpPct = pc.maxHp > 0 ? RPGEngine.clamp((pc.hp / pc.maxHp) * 100, 0, 100) : 0;
       const pcHpClass = pcHpPct <= 25 ? 'low' : pcHpPct <= 55 ? 'mid' : '';
       const pcDead = pc.hp <= 0;
 
       const pcEngPct = pc.maxEnergy > 0 ? RPGEngine.clamp((pc.energy / pc.maxEnergy) * 100, 0, 100) : 0;
-      const lastTurn = App.turns.length ? App.turns[App.turns.length - 1] : null;
-      const spokeLastIds = new Set(((lastTurn && lastTurn.statePatch && lastTurn.statePatch.npcs) || []).map(n => RPGEngine.slugify(n.id || n.name)));
 
-      let html = `
+
+      const pcHtml = `
         <div class="char-card is-pc ${pcDead ? 'is-dead' : ''}" data-open-sheet="pc">
           <div class="char-portrait-wrap">
             ${renderAvatarInner(pc.name, getPortraitUrl(pc.name))}
@@ -5987,12 +6030,14 @@ function affectionAfter(before, proposed, evidence, prose) {
         </div>
       `;
 
+      let html='', pcPlaced=false;
       for (const npc of orderedNpcs) {
+        if(!presentSet.has(npc.id)&&!pcPlaced){html+=pcHtml;pcPlaced=true;}
         const isDead = npc.status === 'dead';
         const isDown = !isDead && npc.health <= 0;
         const hpPct = isDead ? 0 : RPGEngine.clamp(npc.health ?? 100, 0, 100);
         const hpClass = hpPct <= 25 ? 'low' : hpPct <= 55 ? 'mid' : '';
-        const spokeLast = spokeLastIds.has(npc.id);
+        const spokeLast = npc.id===latestTurnSpeaker && presentSet.has(npc.id);
         html += `
           <div class="char-card ${isDead ? 'is-dead' : ''} ${spokeLast ? 'spoke-last' : ''}" data-open-npc="${escapeHtml(npc.id)}">
             <div class="char-portrait-wrap">
@@ -6005,7 +6050,10 @@ function affectionAfter(before, proposed, evidence, prose) {
           </div>
         `;
       }
+      if(!pcPlaced)html+=pcHtml;
       strip.innerHTML = html;
+      strip.dataset.portraitTurn=renderKey;
+      strip.scrollLeft=changed?0:previousScroll;
     }
 
     function formatInlineMarkdown(escaped) {
