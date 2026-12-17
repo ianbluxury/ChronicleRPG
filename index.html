@@ -5959,7 +5959,7 @@ function affectionAfter(before, proposed, evidence, prose) {
     // DEV-SQUAD portrait recency: attributed dialogue, never arbitrary memory updates.
     function portraitSpeakerRecency(turns,npcs,pcName){
   const actors=npcs.map(n=>({id:n.id,names:[n.name,...(Array.isArray(n.aliases)?n.aliases.filter(x=>typeof x==='string'):[])]})).concat([{id:'pc',names:[pcName]}]);
-  const escapeRegex=v=>String(v).replace(/[.*+?^${}()|[\]\\]/g,'\\    function renderPartyStrip() {');
+  const escapeRegex=v=>Array.from(String(v),ch=>'.*+?^$(){}|[]'.includes(ch)||ch.charCodeAt(0)===92?String.fromCharCode(92)+ch:ch).join('');
   const unique=new Map();
   for(const actor of actors)for(const name of actor.names){if(typeof name!=='string'||!name.trim())continue;const key=name.trim().toLowerCase();if(!unique.has(key))unique.set(key,actor.id);else if(unique.get(key)!==actor.id)unique.set(key,null);}
   const names=[...unique.keys()].filter(k=>unique.get(k)).sort((a,b)=>b.length-a.length);
@@ -5984,7 +5984,8 @@ function affectionAfter(before, proposed, evidence, prose) {
       const q=quotes[j],start=q.index,end=start+q[0].length,priorEnd=j?quotes[j-1].index+quotes[j-1][0].length:0,nextStart=j+1<quotes.length?quotes[j+1].index:prose.length;
       const pre=prose.slice(priorEnd,start).split(/\n\s*\n/).pop(),post=prose.slice(end,nextStart).split(/\n\s*\n/)[0];
       const a=after&&post.match(after),b=before&&pre.match(before);
-      let id=explicit.get(j)|| (a&&unique.get((a[1]||a[2]).toLowerCase())) || (b&&unique.get(b[1].toLowerCase()));
+      const afterName=a?.[1]||a?.[2],beforeName=b?.[1];
+      let id=explicit.get(j)||(afterName&&unique.get(afterName.toLowerCase()))||(beforeName&&unique.get(beforeName.toLowerCase()));
       // A short narrative beat inside the same paragraph may continue an already attributed speaker; never infer across paragraph boundaries.
       if(!id&&previous&&j&&!/\n\s*\n/.test(prose.slice(priorEnd,start))&&/^\s*(?:(?:He|She|They)\s+(?:said|asked|added|continued|replied|answered|drew|paused|smiled|laughed|chuckled|took|tilted|nodded)\b[^"“”]{0,140}[.!?,:—–])?\s*$/i.test(pre))id=previous;
       if(id){ranks.set(id,++rank);if(isLast&&id!=='pc')latestTurnSpeaker=id;}
@@ -6004,7 +6005,9 @@ function affectionAfter(before, proposed, evidence, prose) {
       const st = App.campaign.state;
       const pc = st.pc;
       const presentSet = new Set(st.present || []);
-      const {ranks,latestTurnSpeaker}=portraitSpeakerRecency(App.turns,App.npcs,pc.name);
+      let ranks=new Map(),latestTurnSpeaker=null;
+      try { ({ranks,latestTurnSpeaker}=portraitSpeakerRecency(App.turns,App.npcs,pc.name)); }
+      catch(error){ console.warn('Portrait attribution unavailable; using scene order.',error); }
       const orderedNpcs=orderPortraitNpcs(App.npcs,st.present,ranks);
       const renderKey=String(App.campaign.id||'')+':'+String(st.turnCount||0);
       const changed=strip.dataset.portraitTurn!==renderKey;
