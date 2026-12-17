@@ -2492,6 +2492,7 @@
               if(obj(x)){
                 x={...x};
                 for(const f of ['xp','level','qty','change','dueDay','energyCost','staminaCost','bonus','duration','severity','recoverDay','days','dailyXp'])if(x[f]!=null)x[f]=integer(x[f]);
+                if(key==='items'&&!opening&&typeof x.change==='string'&&/^(added|removed)$/i.test(x.change)&&(Number.isSafeInteger(x.qty)&&x.qty>0||/\b(?:letter|request|budget|chart|deed|receipt|manifest|report|license|licence|ledger|book)\b/i.test(x.name||''))){audit(key+'['+i+'].change',x.change);x.change=(/^added$/i.test(x.change)?1:-1)*(Number.isSafeInteger(x.qty)&&x.qty>0?x.qty:1);}
                 if(key==='universePractice'&&typeof x.evidence==='string'&&x.evidence.length>240){audit(key+'['+i+'].evidence',x.evidence);x.evidence=x.evidence.slice(0,240);}
                 if(key==='knowledge'&&typeof x.text==='string'&&x.text.length>600){audit(key+'['+i+'].text',x.text);x.text=x.text.slice(0,600);}
               }
@@ -3181,8 +3182,8 @@ function affectionAfter(before, proposed, evidence, prose) {
       }
       // Owner policy DEV35: narrative currency is not gated by financial provenance.
       // Keep historical ledgers for reference; optional transfer metadata cannot block a chapter.
-      function resolveEconomy(state,patch,prose,turn){
-        try{return globalThis.ChronicleCommercial.resolve(state,patch,prose,turn,initialEconomy(state));}catch(e){throw Error('Continuity: '+e.message);}
+      function resolveEconomy(state,patch,prose,turn,playerInput){
+        try{return globalThis.ChronicleCommercial.resolve(state,patch,prose,turn,initialEconomy(state),playerInput);}catch(e){throw Error('Continuity: '+e.message);}
       }
       // Reconcile confirmed records only; this is an owner operation, never a narrator patch.
       function reconcileHistoricalCash(state,id,record){
@@ -3200,7 +3201,7 @@ function affectionAfter(before, proposed, evidence, prose) {
         account.opening=remaining;account.balance=remaining;
         return ledger;
       }
-      function validateWorldIntegrity(state,patch,prose){
+      function validateWorldIntegrity(state,patch,prose,playerInput){
         const ctx=worldIntegrityContext(state);
         if(ctx.conomi){
           const text=String(prose||'')+' '+String(patch.chronicle||'');
@@ -3214,7 +3215,7 @@ function affectionAfter(before, proposed, evidence, prose) {
           for(const [pattern,reason] of failures)if(pattern.test(text))throw Error('Continuity: Canon: '+reason);
           for(const n of patch.npcs||[])if(/\bCaptain Verrick\b/i.test(n.name||''))throw Error('Continuity: Canon: Use the established Marine captain.');
         }
-        return resolveEconomy(state,patch,prose,(state.turnCount||0)+1);
+        return resolveEconomy(state,patch,prose,(state.turnCount||0)+1,playerInput);
       }
       function worldIntegrityConflicts(state,patch,prose){try{validateWorldIntegrity(state,patch,prose);return [];}catch(e){return [{type:'world-integrity',message:String(e.message||e)}];}}
       function worldIntegrityPrompt(state){
@@ -3228,7 +3229,7 @@ function affectionAfter(before, proposed, evidence, prose) {
         validateContinuity(campaignState,existingNpcs,patch,proseText);
         const strict=continuityPolicy(campaignState).enabled;
         const nextState = deepClone(campaignState);
-        const ledger=validateWorldIntegrity(campaignState,patch,proseText);
+        const ledger=validateWorldIntegrity(campaignState,patch,proseText,playerInput);
         if(ledger.accounts.length||ledger.transactions.length||campaignState.economy!==undefined)nextState.economy=ledger;
         const npcMap = new Map(existingNpcs.map(n => [n.id, deepClone(n)]));
         const touchedNpcsBefore = Object.create(null);
@@ -3564,7 +3565,7 @@ function affectionAfter(before, proposed, evidence, prose) {
               if (q.progress !== undefined && q.progress !== null) existingQ.progress = String(q.progress);
               if (q.note) existingQ.note = String(q.note);
               if (q.type) existingQ.type = String(q.type).toLowerCase();
-              if (Number.isSafeInteger(q.dueDay) && q.dueDay > 0 && q.dueDay !== existingQ.dueDay) { existingQ.dueDay=q.dueDay; delete existingQ.dueReachedTurn; }
+              if(q.dueDay===null){delete existingQ.dueDay;delete existingQ.dueReachedTurn;} else if (Number.isSafeInteger(q.dueDay) && q.dueDay > 0 && q.dueDay !== existingQ.dueDay) { existingQ.dueDay=q.dueDay; delete existingQ.dueReachedTurn; }
             } else {
               nextState.quests.push({
                 id: slugify(qTitle) + '-' + Date.now().toString(36),
@@ -4639,7 +4640,7 @@ function affectionAfter(before, proposed, evidence, prose) {
           ...(campaignState.preset==='one-piece'&&!campaignState.continuity?.enabled?['- DEV39 optional trainingSessions: [{id,actorId,day,days?,minutes,discipline,intensity,productivity,recovery,completed,evidence,milestone,milestoneEvidence,capability,advancedBreakthrough?}]. Only use for genuinely completed and narrated training, not elapsed idle time, travel, planned sessions or promises. actorId is pc or exact established NPC id. Give unique stable IDs, absolute campaign days, 1–600 minutes per session. For an already completed consecutive block, optional days (1–30) means that exact daily session occurred each day from day through day+days-1; the engine expands it into dated receipts and applies any milestone only on the final day. Never include planned or recovery days as training. Prefer compact blocks for weekly arcs. Advanced Conqueror coating requires a separate advancedBreakthrough and demonstrated prerequisite capabilities; do not grant it during the planned six-month arc for Kairo. Use and at most 600 minutes total per actor per day, intensity light/moderate/intensive, productivity and recovery integers 1–100, completed true, evidence an exact excerpt from THIS chapter. Disciplines: conditioning, speed, martial, armament, observation, conqueror, sparring, seamanship, swordsmanship, fishman, devilfruit, logistics. Explicit demonstrated milestone evidence must be an exact excerpt; no automatic advanced Haki. Do not combine structured sessions with legacy xp, skills, universePractice or NPC training awards in the same chapter. Ordinary chapters may omit trainingSessions.']:[]),
           '- canonEvents [{id,title,baseline,status,dueDay,cause,outcome}] records a known canon anchor as planned first. Resolve as occurred/diverged/averted only when narrated; include cause and outcome. Never invent exact canon dates when uncertain. dueDay is optional campaign day, not a canon calendar date. Do not force canon back onto its original path after divergence.',
           '- Do not report more inventory consumption than the protagonist owns. Do not award XP for repetitive chatter or unearned feats.',
-          '- Omit unchanged skills/items/newAbilities/titles (empty arrays [] are fine). Do not wrap JSON in commentary.'
+          '- When actual timed training occurs in a One Piece chapter, include trainingSessions for every completed evidenced session, not merely optional descriptive XP. If duration is not established, do not fabricate it. For inventory changes always use signed integer change; do not emit added/removed labels. Set dueDay:null explicitly to clear obsolete quest deadlines.','- Omit unchanged skills/items/newAbilities/titles (empty arrays [] are fine). Do not wrap JSON in commentary.'
         ].join('\n');
 
         const locationText = String((campaignState.time && campaignState.time.location) || '');
@@ -5957,25 +5958,71 @@ function affectionAfter(before, proposed, evidence, prose) {
       $('topLocation').textContent = t.location || App.campaign.state.world;
     }
 
+    // DEV-SQUAD portrait recency: attributed dialogue, never arbitrary memory updates.
+    function portraitSpeakerRecency(turns,npcs,pcName){
+  const actors=npcs.map(n=>({id:n.id,names:[n.name,...(Array.isArray(n.aliases)?n.aliases.filter(x=>typeof x==='string'):[])]})).concat([{id:'pc',names:[pcName]}]);
+  const escapeRegex=v=>Array.from(String(v),ch=>'.*+?^$(){}|[]'.includes(ch)||ch.charCodeAt(0)===92?String.fromCharCode(92)+ch:ch).join('');
+  const unique=new Map();
+  for(const actor of actors)for(const name of actor.names){if(typeof name!=='string'||!name.trim())continue;const key=name.trim().toLowerCase();if(!unique.has(key))unique.set(key,actor.id);else if(unique.get(key)!==actor.id)unique.set(key,null);}
+  const names=[...unique.keys()].filter(k=>unique.get(k)).sort((a,b)=>b.length-a.length);
+  const namePattern=names.map(escapeRegex).join('|');
+  const verb="(?:said|asked|replied|answered|added|continued|murmured|whispered|shouted|called|announced|remarked|snapped|muttered|growled|laughed|chuckled|interrupted|exclaimed|declared|warned|offered|countered|admitted|insisted|began|finished|repeated|said again|let\\s+the\\s+(?:name|words?|question)\\s+sit)";
+  const after=namePattern?new RegExp("^\\s*(?:[—–,:;]\\s*)?(?:("+namePattern+")\\s+"+verb+"\\b|"+verb+"\\s+("+namePattern+")(?![\\w]))","i"):null;
+  const before=namePattern?new RegExp("(?:^|[^\\w])("+namePattern+")\\s+"+verb+"(?:\\s+[^.!?\"“”]{0,60})?\\s*[,.:—–]\\s*$","i"):null;
+  const ranks=new Map();let rank=0,latestTurnSpeaker=null;
+  const recent=turns.slice(-30);
+  for(let i=0;i<recent.length;i++){
+    const t=recent[i],prose=String(t.prose||''),isLast=i===recent.length-1;
+    const quotes=[...prose.matchAll(/["“]([^"“”\n]+)["”]/g)];
+    const explicit=new Map();
+    for(const e of t.statePatch?.continuityEvidence?.speech||[]){
+      if(!e||!actors.some(a=>a.id===e.speakerId)||typeof e.quote!=='string')continue;
+      let ix=Number.isInteger(e.quoteIndex)&&quotes[e.quoteIndex]?.[1]===e.quote?e.quoteIndex:-1;
+      if(ix<0){const hits=quotes.map((q,j)=>q[1]===e.quote?j:-1).filter(j=>j>=0);if(hits.length===1)ix=hits[0];}
+      if(ix>=0)explicit.set(ix,e.speakerId);
+    }
+    let previous=null;
+    for(let j=0;j<quotes.length;j++){
+      const q=quotes[j],start=q.index,end=start+q[0].length,priorEnd=j?quotes[j-1].index+quotes[j-1][0].length:0,nextStart=j+1<quotes.length?quotes[j+1].index:prose.length;
+      const pre=prose.slice(priorEnd,start).split(/\n\s*\n/).pop(),post=prose.slice(end,nextStart).split(/\n\s*\n/)[0];
+      const a=after&&post.match(after),b=before&&pre.match(before);
+      const afterName=a?.[1]||a?.[2],beforeName=b?.[1];
+      let id=explicit.get(j)||(afterName&&unique.get(afterName.toLowerCase()))||(beforeName&&unique.get(beforeName.toLowerCase()));
+      // A short narrative beat inside the same paragraph may continue an already attributed speaker; never infer across paragraph boundaries.
+      if(!id&&previous&&j&&!/\n\s*\n/.test(prose.slice(priorEnd,start))&&/^\s*(?:(?:He|She|They)\s+(?:said|asked|added|continued|replied|answered|drew|paused|smiled|laughed|chuckled|took|tilted|nodded)\b[^"“”]{0,140}[.!?,:—–])?\s*$/i.test(pre))id=previous;
+      if(id){ranks.set(id,++rank);if(isLast&&id!=='pc')latestTurnSpeaker=id;}
+      previous=id||null;
+    }
+  }
+  return {ranks,latestTurnSpeaker};
+}
+    function orderPortraitNpcs(npcs,present,ranks){
+  const set=new Set(present||[]);
+  return npcs.filter(n=>n.inParty||set.has(n.id)).map((n,i)=>({n,i})).sort((a,b)=>Number(set.has(b.n.id))-Number(set.has(a.n.id))||(ranks.get(b.n.id)||0)-(ranks.get(a.n.id)||0)||a.i-b.i).map(x=>x.n);
+}
+
     function renderPartyStrip() {
       const strip = $('partyStrip');
       if (!App.campaign) { strip.innerHTML = ''; return; }
       const st = App.campaign.state;
       const pc = st.pc;
       const presentSet = new Set(st.present || []);
-      const crew = App.npcs.filter(n => n.inParty);
-      const presentOthers = App.npcs.filter(n => !n.inParty && presentSet.has(n.id));
-      const orderedNpcs = crew.concat(presentOthers);
+      let ranks=new Map(),latestTurnSpeaker=null;
+      try { ({ranks,latestTurnSpeaker}=portraitSpeakerRecency(App.turns,App.npcs,pc.name)); }
+      catch(error){ console.warn('Portrait attribution unavailable; using scene order.',error); }
+      const orderedNpcs=orderPortraitNpcs(App.npcs,st.present,ranks);
+      const renderKey=String(App.campaign.id||'')+':'+String(st.turnCount||0);
+      const changed=strip.dataset.portraitTurn!==renderKey;
+      const previousScroll=strip.scrollLeft;
 
       const pcHpPct = pc.maxHp > 0 ? RPGEngine.clamp((pc.hp / pc.maxHp) * 100, 0, 100) : 0;
       const pcHpClass = pcHpPct <= 25 ? 'low' : pcHpPct <= 55 ? 'mid' : '';
       const pcDead = pc.hp <= 0;
 
       const pcEngPct = pc.maxEnergy > 0 ? RPGEngine.clamp((pc.energy / pc.maxEnergy) * 100, 0, 100) : 0;
-      const lastTurn = App.turns.length ? App.turns[App.turns.length - 1] : null;
-      const spokeLastIds = new Set(((lastTurn && lastTurn.statePatch && lastTurn.statePatch.npcs) || []).map(n => RPGEngine.slugify(n.id || n.name)));
 
-      let html = `
+
+      const pcHtml = `
         <div class="char-card is-pc ${pcDead ? 'is-dead' : ''}" data-open-sheet="pc">
           <div class="char-portrait-wrap">
             ${renderAvatarInner(pc.name, getPortraitUrl(pc.name))}
@@ -5988,12 +6035,14 @@ function affectionAfter(before, proposed, evidence, prose) {
         </div>
       `;
 
+      let html='', pcPlaced=false;
       for (const npc of orderedNpcs) {
+        if(!presentSet.has(npc.id)&&!pcPlaced){html+=pcHtml;pcPlaced=true;}
         const isDead = npc.status === 'dead';
         const isDown = !isDead && npc.health <= 0;
         const hpPct = isDead ? 0 : RPGEngine.clamp(npc.health ?? 100, 0, 100);
         const hpClass = hpPct <= 25 ? 'low' : hpPct <= 55 ? 'mid' : '';
-        const spokeLast = spokeLastIds.has(npc.id);
+        const spokeLast = npc.id===latestTurnSpeaker && presentSet.has(npc.id);
         html += `
           <div class="char-card ${isDead ? 'is-dead' : ''} ${spokeLast ? 'spoke-last' : ''}" data-open-npc="${escapeHtml(npc.id)}">
             <div class="char-portrait-wrap">
@@ -6006,7 +6055,10 @@ function affectionAfter(before, proposed, evidence, prose) {
           </div>
         `;
       }
+      if(!pcPlaced)html+=pcHtml;
       strip.innerHTML = html;
+      strip.dataset.portraitTurn=renderKey;
+      strip.scrollLeft=changed?0:previousScroll;
     }
 
     function formatInlineMarkdown(escaped) {
@@ -6753,12 +6805,13 @@ function affectionAfter(before, proposed, evidence, prose) {
 
     function openWorldLedger(){
       if(!App.campaign)return;
-      const ledger=RPGEngine.initialEconomy(App.campaign.state),ctx=RPGEngine.worldIntegrityContext(App.campaign.state);
+      const ledger=globalThis.ChronicleCommercial.seed(App.campaign.state,RPGEngine.initialEconomy(App.campaign.state)),ctx=RPGEngine.worldIntegrityContext(App.campaign.state);
       const money=v=>v===null||v===undefined?'Unknown / unverified':Number(v).toLocaleString('en-US');
       const rows=ledger.accounts.map(a=>'<div class="tray-item"><strong>'+escapeHtml(a.label||a.id)+'</strong><div class="tray-item-sub">Available: '+escapeHtml(money(a.balance))+'</div></div>').join('');
-      const audit=ledger.reconciliations.map(r=>'<div class="tray-item"><strong>Historical reconciliation — '+escapeHtml(r.status)+'</strong><div class="tray-item-sub">Monthly assessment: '+money(r.monthlyAssessment)+'<br>Full-payment projection: '+money(r.projectedGross)+'<br>Actual historical collections: '+money(r.actualReceipts)+'<br>Recovered cash: '+money(r.knownCashRecovered)+'<br>Unspent cash: '+money(r.unspentCash)+'<br>Projection is not spendable cash. Missing receipts are not assumed to be zero.</div></div>').join('');
+      const commercial=ledger.commercial;const commercialRows=commercial?'<div class="section-label">Organizations and freight contracts</div>'+commercial.organizations.map(o=>'<div class="tray-item"><strong>'+escapeHtml(o.name)+'</strong><div class="tray-item-sub">Owner: '+escapeHtml(o.owner)+' · Manager: '+escapeHtml(o.manager||'Unassigned')+'<br>Assets: '+escapeHtml((o.assets||[]).map(a=>a.name||a.id).join(', '))+'<br>Reported net: '+money(o.metrics?.reportedNet)+'</div></div>').join('')+commercial.contracts.map(k=>'<div class="tray-item"><strong>'+escapeHtml(k.id)+'</strong><div class="tray-item-sub">'+escapeHtml(k.status)+' · '+(k.shareBps/100)+'% net · '+escapeHtml(k.counterparty)+'</div></div>').join('')+commercial.shipments.map(k=>'<div class="tray-item"><strong>'+escapeHtml(k.id)+'</strong><div class="tray-item-sub">'+escapeHtml(k.status)+' · '+escapeHtml(k.origin)+' → '+escapeHtml(k.destination)+'</div></div>').join('')+'<div class="section-label">Recent financial transfers</div>'+ledger.transactions.slice(-12).reverse().map(t=>'<div class="tray-item"><div class="tray-item-sub">Ch. '+escapeHtml(String(t.turn))+' · '+escapeHtml(t.from)+' → '+escapeHtml(t.to)+' · '+money(t.amount)+'</div></div>').join('')+'<div class="tray-item-sub">Unclassified cash changes: '+commercial.unallocated.length+'</div>':'';
+      const audit=ledger.reconciliations.filter(r=>r.monthlyAssessment!==undefined).map(r=>'<div class="tray-item"><strong>Historical reconciliation — '+escapeHtml(r.status)+'</strong><div class="tray-item-sub">Monthly assessment: '+money(r.monthlyAssessment)+'<br>Full-payment projection: '+money(r.projectedGross)+'<br>Actual historical collections: '+money(r.actualReceipts)+'<br>Recovered cash: '+money(r.knownCashRecovered)+'<br>Unspent cash: '+money(r.unspentCash)+'<br>Projection is not spendable cash. Missing receipts are not assumed to be zero.</div></div>').join('');
       const facts=ctx.facts.map(f=>'<div class="tray-item"><strong>'+escapeHtml(f.text)+'</strong><div class="tray-item-sub">'+escapeHtml(f.source)+'</div></div>').join('');
-      openModal('World integrity — OOC', '<div class="field-hint">Developer reference only. These records are not knowledge automatically granted to your character. This view does not modify your campaign.</div><div class="section-label">Tracked economy</div>'+ (rows||'<div class="tray-item-sub">No tracked accounts for this campaign.</div>')+audit+'<div class="section-label">Source-backed canon reference</div>'+(facts||'<div class="tray-item-sub">No local canon pack for this location yet.</div>'));
+      openModal('World integrity — OOC', '<div class="field-hint">Developer reference only. These records are not knowledge automatically granted to your character. This view does not modify your campaign.</div><div class="section-label">Tracked economy</div>'+ (rows||'<div class="tray-item-sub">No tracked accounts for this campaign.</div>')+audit+commercialRows+'<div class="section-label">Source-backed canon reference</div>'+(facts||'<div class="tray-item-sub">No local canon pack for this location yet.</div>'));
     }
     function openMenuModal() {
       const campRows = App.campaigns.map(c => {
@@ -7244,7 +7297,7 @@ function affectionAfter(before, proposed, evidence, prose) {
         const extractMessages = [
           {
             role: 'system',
-            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. No currency provenance requirements. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. - RELATIONSHIPS: Trust is reliability; respect is admiration; affection is personal fondness, emotional warmth, friendship and attachment, NOT solely romance. Evaluate each axis independently after meaningful scenes, including peaceful dialogue with zero XP. Genuine personal interest, shared warmth, emotional disclosure or repair of old hurt may earn small affection deltas (+1 to +3); stronger earned milestones may earn more within the existing +/-15 bound. Do not award points for routine repetition, gifts alone, compliance or silence. Negative affection may recover naturally. Platonic affection is capped at 80; 81–100 is reserved for established, freely reciprocal adult romantic relationships. Romantic interest can develop below 80, but 80 never automatically causes romance. For any proposed affection gain above 80, include romanceEvidence (an exact contiguous 8–600 character excerpt of the chapter explicitly evidencing the established reciprocal adult romantic relationship) on that NPC update or directed npcTie. No evidence = no gain beyond 80. No guaranteed attraction or reciprocal feelings. Preserve personality and player agency. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. Optional profile is an object containing ONLY nonempty string personality, ambition, fear, location, activity (each at most 600 characters). Do not include null, extra keys, numeric values or nested objects in profile; omit unknown values. Omit optional NPC annotations unless supported by the chapter. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
+            content: (existingMessages?existingMessages[0].content:'You extract RPG state changes from a finished chapter. Required JSON: {time:{day,timeOfDay,location},pc:{hpChange,staminaChange,energyChange,moneyChange,statusEffects},npcs:[{id,name,status,health,inParty,relation,memory,pinMemory,socialDelta,profile}],present:[],chronicle:string}. Optional only when evidenced: xp, skills [{name,xp}], items [{name,change,note}], newAbilities [{name,desc}], knowledge, quests [{title,type,status,progress,note,dueDay}], factions, witnesses, publicEvent, rumor, titles, universePractice, techniques, techniquePractice, injuries, injuryRecovery, canonEvents, npcTies. Omit absent optional arrays and unchanged fields; never use null for required arrays. For active commercial registries follow the commercial rules and emit commerce operations for actual completed transfers. Dialogue and proposals alone do not change money or commitments. Do not award XP for routine chatter.')+'\n\n'+RPGEngine.worldIntegrityPrompt(App.campaign.state).join('\n')+'\nFor completed training with evidenced duration, retain valid trainingSessions with dated minutes and exact evidence. Do not invent training durations. Use signed integer items.change (one document is +1 or -1), not added/removed strings.\n\nFINAL OVERRIDE: Do not generate prose. You are a strict RPG state-delta extractor. Given the current game state and the newly written chapter prose, output ONLY ONE valid JSON object describing what changed in that chapter (time, pc deltas, xp, skills, items, newAbilities, npcs with 1-sentence POV memories, present ids, titles, chronicle). No prose, no commentary. - RELATIONSHIPS: Trust is reliability; respect is admiration; affection is personal fondness, emotional warmth, friendship and attachment, NOT solely romance. Evaluate each axis independently after meaningful scenes, including peaceful dialogue with zero XP. Genuine personal interest, shared warmth, emotional disclosure or repair of old hurt may earn small affection deltas (+1 to +3); stronger earned milestones may earn more within the existing +/-15 bound. Do not award points for routine repetition, gifts alone, compliance or silence. Negative affection may recover naturally. Platonic affection is capped at 80; 81–100 is reserved for established, freely reciprocal adult romantic relationships. Romantic interest can develop below 80, but 80 never automatically causes romance. For any proposed affection gain above 80, include romanceEvidence (an exact contiguous 8–600 character excerpt of the chapter explicitly evidencing the established reciprocal adult romantic relationship) on that NPC update or directed npcTie. No evidence = no gain beyond 80. No guaranteed attraction or reciprocal feelings. Preserve personality and player agency. Preserve the exact chapter outcome and unchanged values. Every NPC update must have id and name; reuse registered identities. Optional profile is an object containing ONLY nonempty string personality, ambition, fear, location, activity (each at most 600 characters). Do not include null, extra keys, numeric values or nested objects in profile; omit unknown values. Omit optional NPC annotations unless supported by the chapter. health must be an integer 0–100 or omitted, inParty must be JSON true/false or omitted, status must be exactly alive, injured, dead or captured or omitted. Omit fields whose changes are not established by the prose. Never invent new events or money. Retain valid original delta fields.'
           },
           {
             role: 'user',
