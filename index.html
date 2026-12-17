@@ -3275,7 +3275,7 @@ function affectionAfter(before, proposed, evidence, prose) {
           const hpDelta = Number(patch.pc.hpChange) || 0;
           const staDelta = Number(patch.pc.staminaChange) || 0;
           const engDelta = Number(patch.pc.energyChange) || 0;
-          const moneyDelta = Number(patch.pc.moneyChange) || 0;
+          const moneyDelta = globalThis.ChronicleCommercial.effectiveMoneyDelta(ledger,patch,turnNumber);
 
           if (hpDelta !== 0) {
             const before=pc.hp||0;
@@ -4203,7 +4203,6 @@ function affectionAfter(before, proposed, evidence, prose) {
         return {...patch,continuityEvidence:{...a,scenes:[]}};
       }
       function validateContinuity(state,npcs,patch,prose){
-        validateWorldIntegrity(state,patch,prose);
         const cfg=continuityPolicy(state);
         if(Object.prototype.hasOwnProperty.call(patch,'beliefLedger')||Object.prototype.hasOwnProperty.call(patch,'beliefEvolution')||Object.prototype.hasOwnProperty.call(patch,'informationLedger')||Object.prototype.hasOwnProperty.call(patch,'informationPropagation')||Object.prototype.hasOwnProperty.call(patch,'informationChannels'))throw Error('Continuity: Narrator cannot modify the belief ledger or information ledger directly.');
         if(!cfg.enabled){if(state.powerGrowth?.enabled)throw Error('Continuity: power growth requires strict continuity.');const conflicts=lightweightConflicts(state,npcs,prose);if(conflicts.length)throw Error('Continuity: '+(conflicts[0].message||('Known fact contradicted: '+conflicts[0].fact)));return;}
@@ -6809,9 +6808,10 @@ function affectionAfter(before, proposed, evidence, prose) {
       const money=v=>v===null||v===undefined?'Unknown / unverified':Number(v).toLocaleString('en-US');
       const rows=ledger.accounts.map(a=>'<div class="tray-item"><strong>'+escapeHtml(a.label||a.id)+'</strong><div class="tray-item-sub">Available: '+escapeHtml(money(a.balance))+'</div></div>').join('');
       const commercial=ledger.commercial;const commercialRows=commercial?'<div class="section-label">Organizations and freight contracts</div>'+commercial.organizations.map(o=>'<div class="tray-item"><strong>'+escapeHtml(o.name)+'</strong><div class="tray-item-sub">Owner: '+escapeHtml(o.owner)+' · Manager: '+escapeHtml(o.manager||'Unassigned')+'<br>Assets: '+escapeHtml((o.assets||[]).map(a=>a.name||a.id).join(', '))+'<br>Reported net: '+money(o.metrics?.reportedNet)+'</div></div>').join('')+commercial.contracts.map(k=>'<div class="tray-item"><strong>'+escapeHtml(k.id)+'</strong><div class="tray-item-sub">'+escapeHtml(k.status)+' · '+(k.shareBps/100)+'% net · '+escapeHtml(k.counterparty)+'</div></div>').join('')+commercial.shipments.map(k=>'<div class="tray-item"><strong>'+escapeHtml(k.id)+'</strong><div class="tray-item-sub">'+escapeHtml(k.status)+' · '+escapeHtml(k.origin)+' → '+escapeHtml(k.destination)+'</div></div>').join('')+'<div class="section-label">Recent financial transfers</div>'+ledger.transactions.slice(-12).reverse().map(t=>'<div class="tray-item"><div class="tray-item-sub">Ch. '+escapeHtml(String(t.turn))+' · '+escapeHtml(t.from)+' → '+escapeHtml(t.to)+' · '+money(t.amount)+'</div></div>').join('')+'<div class="tray-item-sub">Unclassified cash changes: '+commercial.unallocated.length+'</div>':'';
+      const pendingRows=(commercial?.pendingBatches||[]).filter(x=>x.status==="pending").map(x=>'<div class="tray-item"><strong>Chapter '+escapeHtml(String(x.turn))+' — pending reconciliation</strong><div class="tray-item-sub">'+escapeHtml(x.reason)+'<br>Proposed personal cash change: '+escapeHtml(String(x.proposedMoneyDelta))+' · Applied: '+escapeHtml(String(x.appliedMoneyDelta))+'<br>Operations retained: '+escapeHtml(String(Array.isArray(x.operations)?x.operations.length:0))+'</div></div>').join('');
       const audit=ledger.reconciliations.filter(r=>r.monthlyAssessment!==undefined).map(r=>'<div class="tray-item"><strong>Historical reconciliation — '+escapeHtml(r.status)+'</strong><div class="tray-item-sub">Monthly assessment: '+money(r.monthlyAssessment)+'<br>Full-payment projection: '+money(r.projectedGross)+'<br>Actual historical collections: '+money(r.actualReceipts)+'<br>Recovered cash: '+money(r.knownCashRecovered)+'<br>Unspent cash: '+money(r.unspentCash)+'<br>Projection is not spendable cash. Missing receipts are not assumed to be zero.</div></div>').join('');
       const facts=ctx.facts.map(f=>'<div class="tray-item"><strong>'+escapeHtml(f.text)+'</strong><div class="tray-item-sub">'+escapeHtml(f.source)+'</div></div>').join('');
-      openModal('World integrity — OOC', '<div class="field-hint">Developer reference only. These records are not knowledge automatically granted to your character. This view does not modify your campaign.</div><div class="section-label">Tracked economy</div>'+ (rows||'<div class="tray-item-sub">No tracked accounts for this campaign.</div>')+audit+commercialRows+'<div class="section-label">Source-backed canon reference</div>'+(facts||'<div class="tray-item-sub">No local canon pack for this location yet.</div>'));
+      openModal('World integrity — OOC', '<div class="field-hint">Developer reference only. These records are not knowledge automatically granted to your character. This view does not modify your campaign.</div><div class="section-label">Tracked economy</div>'+ (rows||'<div class="tray-item-sub">No tracked accounts for this campaign.</div>')+audit+commercialRows+(pendingRows?'<div class="section-label">Pending commercial records</div>'+pendingRows:'')+'<div class="section-label">Source-backed canon reference</div>'+(facts||'<div class="tray-item-sub">No local canon pack for this location yet.</div>'));
     }
     function openMenuModal() {
       const campRows = App.campaigns.map(c => {
@@ -7248,7 +7248,9 @@ function affectionAfter(before, proposed, evidence, prose) {
       } else if (s.aiProvider === 'bridge') {
         setBanner('info', `${App.db.backendLabel} active · Zero-Billing Chat Bridge mode (copies prompt to play in Gemini chat).`, 'Settings', openSettingsModal);
       } else {
-        setBanner(null, '');
+        const c=App.campaign?.state?.economy?.commercial,n=(c?.pendingBatches||[]).filter(x=>x.status==="pending").length;
+        if(n)setBanner('warn',n+' commercial record(s) pending reconciliation. Story saved; disputed cash is not available.','Review',openWorldLedger);
+        else setBanner(null, '');
       }
     }
 
@@ -7340,6 +7342,17 @@ function affectionAfter(before, proposed, evidence, prose) {
         // Replay the exact prepared transaction; never regenerate or reapply a paid chapter.
         let valid=false;try{valid=p.row.id===App.campaign.id&&p.turn.turnNumber===App.campaign.state.turnCount+1&&JSON.stringify(RPGEngine.restoreCampaignSnapshot(p.turn.snapshot,App.campaign.state))===JSON.stringify(App.campaign.state);}catch(_){}
         if(!valid){openContinuityRepair(d.raw,d.mode,d.input,'Prepared save no longer matches the active checkpoint. Reloaded campaign is unchanged.');return false;}
+        // Recompute a prepared transaction from its exact saved prose and patch when
+        // the current reducer produces a different ledger. The authoritative bundle
+        // was just loaded, so a prior committed turn cannot be replayed here.
+        try{const expected=RPGEngine.validateWorldIntegrity(App.campaign.state,p.turn.statePatch,p.turn.prose,p.turn.playerInput);
+          const expectedMoney=(App.campaign.state.pc.money||0)+globalThis.ChronicleCommercial.effectiveMoneyDelta(expected,p.turn.statePatch,p.turn.turnNumber);
+          if(JSON.stringify(expected)!==JSON.stringify(p.row.state.economy||RPGEngine.initialEconomy(p.row.state))||Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,expectedMoney))!==p.row.state.pc.money){
+            const raw=p.turn.prose+'\n\n<<<STATE>>>\n'+JSON.stringify(p.turn.statePatch);
+            storeChapterDraft(raw,d.mode,d.input,'Revalidating saved chapter with current engine.',true,{pendingCommit:null,repairRaw:null});
+            return await finalizeRawReply(raw,d.mode,d.input,true,true);
+          }
+        }catch(e){openContinuityRepair(d.raw,d.mode,d.input,e.message,true);return false;}
         return await persistTurnTransaction(p.turn,p.row.state,p.nextNpcs,p.npcs,p.row);
       }
       // Older rejected drafts get a free local revalidation on refresh, never an
@@ -7501,6 +7514,7 @@ function affectionAfter(before, proposed, evidence, prose) {
 
       if(manualRepair)events.manualContinuityRepair=true;
       if(parsed.state?.metadataRecovery?.length)events.metadataRecoveryCount=parsed.state.metadataRecovery.length;
+      const pendingReview=nextState.economy?.commercial?.pendingBatches?.find(x=>x.turn===nextTurnNumber);if(pendingReview)events.commercialReview={id:pendingReview.id,reason:pendingReview.reason,proposedMoneyDelta:pendingReview.proposedMoneyDelta,appliedMoneyDelta:pendingReview.appliedMoneyDelta};
       const providerReceipt=readChapterDraft()?.providerReceipt;if(providerReceipt)events.providerReceipt=providerReceipt;
       if(verified)events.narrativeVerification=verified.receipt;
       const newTurn = {
